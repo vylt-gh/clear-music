@@ -12,6 +12,9 @@
   <img src="https://img.shields.io/badge/License-MIT-green?style=flat" alt="License: MIT" />
 </p>
 
+
+![VIBE-CODED PROJECT](https://github.com/user-attachments/assets/1c8b6895-cbd5-4a23-abf1-683a2427ae5f)
+
 ---
 
 **Clear Music** is a minimal local music player for Android using Kotlin, Jetpack Compose, and Media3 (ExoPlayer). It pairs the floating bottom pill and organic expanding drawer from [Clear Browser](https://github.com/vylt-gh/clear-browser) with frosted blur chrome, cover-derived dynamic colors, and word-synced lyrics.
