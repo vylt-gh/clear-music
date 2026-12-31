@@ -1,6 +1,10 @@
 # Clear Music
 
 <p align="center">
+  <img src="app/src/main/res/drawable-nodpi/ic_clear_music_logo.png" alt="Clear Music Logo" width="96" height="96" />
+</p>
+
+<p align="center">
   <strong>Local-first Android music player built in the Clear style.</strong>
 </p>
 
