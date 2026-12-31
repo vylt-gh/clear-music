@@ -1,0 +1,2 @@
+-keep class dev.clearmusic.core.data.** { *; }
+-keep class dev.clearmusic.core.scrobble.** { *; }
