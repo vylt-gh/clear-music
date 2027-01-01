@@ -10,6 +10,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.nio.FloatBuffer
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.min
 
 /**
@@ -17,8 +18,8 @@ import kotlin.math.min
  * - **`small0`** (`15 MB`, `2.1M` params, `beat_this_small0.onnx` + `logmel.onnx`) — ultra-fast
  * - **`ft4`** (`82.6 MB`, `20.3M` params, `beat_this_core_fp32.onnx` + `beat_this_mel_fp32.onnx`)
  *
- * Uses ONNX Runtime `WebGpuExecutionProvider` (`XNNPACK` / `CPU` fallback) and runs **1 forward
- * pass** per 30s (`1500`-frame) window instead of `md_beat_this`'s 8 diffusion passes.
+ * Uses ONNX Runtime `WebGpuExecutionProvider` (`CPU` fallback; `XNNPACK` for `ft4`) and runs
+ * **1 forward pass** per window.
  */
 class FastBeatTrackerOnnx(
     private val modelManager: AutomixModelManager,
@@ -91,11 +92,11 @@ class FastBeatTrackerOnnx(
         val validEnd = min(chunkFrames, copyFrames + BORDER_SIZE)
         for (t in BORDER_SIZE until validEnd) {
             val bl = beatLogits[t]
-            if (bl > 0f && BeatTrackerOnnx.isLocalMax(beatLogits, t, TOLERANCE)) {
+            if (bl > 0f && isLocalMax(beatLogits, t, TOLERANCE)) {
                 beatFrames.add(t - BORDER_SIZE)
             }
             val dl = downbeatLogits[t]
-            if (dl > 0f && BeatTrackerOnnx.isLocalMax(downbeatLogits, t, TOLERANCE)) {
+            if (dl > 0f && isLocalMax(downbeatLogits, t, TOLERANCE)) {
                 dbCandidateFrames.add(t - BORDER_SIZE)
             }
         }
@@ -248,5 +249,15 @@ class FastBeatTrackerOnnx(
         private const val CHUNK_SIZE = 1500
         private const val BORDER_SIZE = 6
         private const val TOLERANCE = 3
+
+        internal fun isLocalMax(arr: FloatArray, idx: Int, radius: Int): Boolean {
+            val v = arr[idx]
+            val lo = max(0, idx - radius)
+            val hi = min(arr.lastIndex, idx + radius)
+            for (j in lo..hi) {
+                if (arr[j] > v) return false
+            }
+            return true
+        }
     }
 }

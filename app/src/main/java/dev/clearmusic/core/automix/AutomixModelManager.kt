@@ -66,54 +66,6 @@ enum class ModelPackId(
             ),
         ),
     ),
-    MD_BEAT_THIS_GPU(
-        title = "md_beat_this GPU (FP32 Vulkan)",
-        subtitle = "Full-precision Adreno/Vulkan model · fastest & best · 82.6 MB",
-        files = listOf(
-            ModelFileSpec(
-                fileName = "md_beat_mel.onnx",
-                url = "https://huggingface.co/Dvaro/autochart-audio/resolve/main/md-beat-1/md_beat_mel.onnx",
-                sizeBytes = 4_469_117L,
-                sha256 = "9803c2fe5f7af20abe118bc1971316661dde6b0b1151be54ca5ca7755c958b77",
-            ),
-            ModelFileSpec(
-                fileName = "md_beat_frontend.onnx",
-                url = "https://huggingface.co/Dvaro/autochart-audio/resolve/main/md-beat-1/md_beat_frontend.onnx",
-                sizeBytes = 5_617_552L,
-                sha256 = "e57ac78a0f72230184647ae21a58d60a5640223ca22cc038c65c42a7c16a716d",
-            ),
-            ModelFileSpec(
-                fileName = "md_beat_core.onnx",
-                url = "https://huggingface.co/Dvaro/autochart-audio/resolve/main/md-beat-1/md_beat_core.onnx",
-                sizeBytes = 76_521_828L,
-                sha256 = "40a11f685017d785ea875b91a035d8b8de637f17a764cf09d20187c3b5d245ae",
-            ),
-        ),
-    ),
-    MD_BEAT_THIS(
-        title = "md_beat_this (ISMIR 2026)",
-        subtitle = "Compact quantized beat & downbeat tracker · 26.8 MB",
-        files = listOf(
-            ModelFileSpec(
-                fileName = "md_beat_mel.onnx",
-                url = "https://huggingface.co/Dvaro/autochart-audio/resolve/main/md-beat-1/md_beat_mel.onnx",
-                sizeBytes = 4_469_117L,
-                sha256 = "9803c2fe5f7af20abe118bc1971316661dde6b0b1151be54ca5ca7755c958b77",
-            ),
-            ModelFileSpec(
-                fileName = "md_beat_frontend_cpu.onnx",
-                url = "https://huggingface.co/Dvaro/autochart-audio/resolve/main/md-beat-1/md_beat_frontend_cpu.onnx",
-                sizeBytes = 2_616_379L,
-                sha256 = "b529504ed42fb240160746a09f5af9a827b123696e449b6456b2e53a5b94aea9",
-            ),
-            ModelFileSpec(
-                fileName = "md_beat_core_cpu.onnx",
-                url = "https://huggingface.co/Dvaro/autochart-audio/resolve/main/md-beat-1/md_beat_core_cpu.onnx",
-                sizeBytes = 19_747_164L,
-                sha256 = "b688c1bb344cc117a15880ffd2bf4fc769752851e28f9ad83a470ce253519464",
-            ),
-        ),
-    ),
     VOCAL_GUARD_UMX(
         title = "Open-Unmix HQ Vocal Guard",
         subtitle = "Prevents overlapping lead vocals during transitions · 9.1 MB",
@@ -150,6 +102,20 @@ class AutomixModelManager(context: Context) {
 
     private val _states = MutableStateFlow(computeInitialStates())
     val states: StateFlow<Map<ModelPackId, PackDownloadState>> = _states.asStateFlow()
+
+    init {
+        scope.launch { cleanupObsoleteModels() }
+    }
+
+    private fun cleanupObsoleteModels() {
+        val activeFiles = ModelPackId.entries.flatMapTo(HashSet()) { p -> p.files.map { it.fileName } }
+        val entries = modelsDir.listFiles() ?: return
+        for (f in entries) {
+            if (f.isFile && f.name !in activeFiles && !f.name.endsWith(".part")) {
+                f.delete()
+            }
+        }
+    }
 
     fun isInstalled(pack: ModelPackId): Boolean =
         pack.files.all { spec ->

@@ -256,7 +256,7 @@ class AutomixCoreTest {
             durationMs = durationMs,
             fileSizeBytes = 10_000_000L,
             lastModifiedMs = 1_700_000_000L,
-            analyzerId = BeatTrackerOnnx.ANALYZER_ID,
+            analyzerId = FastBeatTrackerOnnx.SMALL_ANALYZER_ID,
             introGrid = makeGrid(0L, 45_000L),
             outroGrid = makeGrid(outroStart, durationMs),
             introEnvelope = introEnv,

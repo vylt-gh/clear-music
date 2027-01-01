@@ -99,7 +99,6 @@ enum class AutomixStyle(
 enum class AutomixBeatEngine {
     SMALL,
     FAST,
-    DIFFUSION,
 }
 
 data class MusicSettings(

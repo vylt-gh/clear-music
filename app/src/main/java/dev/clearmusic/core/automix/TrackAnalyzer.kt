@@ -14,9 +14,9 @@ import java.io.File
 import kotlin.math.min
 
 /**
- * Orchestrates per-track offline analysis (intro + outro beat/downbeat grids via `beat_this` or
- * `md_beat_this`, RMS/spectral flux envelopes, Camelot musical key, and optional Open-Unmix HQ
- * vocal presence) with permanent atomic caching in [TrackAnalysisCache].
+ * Orchestrates per-track offline analysis (intro + outro beat/downbeat grids via `beat_this`,
+ * RMS/spectral flux envelopes, Camelot musical key, and optional Open-Unmix HQ vocal presence)
+ * with permanent atomic caching in [TrackAnalysisCache].
  */
 class TrackAnalyzer(
     context: Context,
@@ -26,12 +26,10 @@ class TrackAnalyzer(
     private val decoder = OfflinePcmDecoder(context)
     private val smallBeatTracker = FastBeatTrackerOnnx(modelManager, useSmallModel = true)
     private val fastBeatTracker = FastBeatTrackerOnnx(modelManager, useSmallModel = false)
-    private val beatTracker = BeatTrackerOnnx(modelManager)
     private val vocalAnalyzer = VocalClashAnalyzer(modelManager)
     private val analyzeLock = Mutex()
 
-    fun isBeatModelReady(): Boolean =
-        smallBeatTracker.isReady() || fastBeatTracker.isReady() || beatTracker.isReady()
+    fun isBeatModelReady(): Boolean = smallBeatTracker.isReady() || fastBeatTracker.isReady()
 
     fun isVocalModelReady(): Boolean = vocalAnalyzer.isReady()
 
@@ -76,7 +74,6 @@ class TrackAnalyzer(
     suspend fun releaseSessions() {
         smallBeatTracker.release()
         fastBeatTracker.release()
-        beatTracker.release()
         vocalAnalyzer.release()
     }
 
@@ -84,17 +81,9 @@ class TrackAnalyzer(
         AutomixBeatEngine.SMALL -> when {
             smallBeatTracker.isReady() -> FastBeatTrackerOnnx.SMALL_ANALYZER_ID
             fastBeatTracker.isReady() -> FastBeatTrackerOnnx.ANALYZER_ID
-            beatTracker.isReady() -> BeatTrackerOnnx.ANALYZER_ID
             else -> DSP_ONLY_ANALYZER_ID
         }
         AutomixBeatEngine.FAST -> when {
-            fastBeatTracker.isReady() -> FastBeatTrackerOnnx.ANALYZER_ID
-            smallBeatTracker.isReady() -> FastBeatTrackerOnnx.SMALL_ANALYZER_ID
-            beatTracker.isReady() -> BeatTrackerOnnx.ANALYZER_ID
-            else -> DSP_ONLY_ANALYZER_ID
-        }
-        AutomixBeatEngine.DIFFUSION -> when {
-            beatTracker.isReady() -> BeatTrackerOnnx.ANALYZER_ID
             fastBeatTracker.isReady() -> FastBeatTrackerOnnx.ANALYZER_ID
             smallBeatTracker.isReady() -> FastBeatTrackerOnnx.SMALL_ANALYZER_ID
             else -> DSP_ONLY_ANALYZER_ID
@@ -105,11 +94,11 @@ class TrackAnalyzer(
         FastBeatTrackerOnnx.SMALL_ANALYZER_ID -> listOf(
             FastBeatTrackerOnnx.SMALL_ANALYZER_ID,
             FastBeatTrackerOnnx.ANALYZER_ID,
-            BeatTrackerOnnx.ANALYZER_ID,
+            LEGACY_MD_ANALYZER_ID,
         )
         FastBeatTrackerOnnx.ANALYZER_ID -> listOf(
             FastBeatTrackerOnnx.ANALYZER_ID,
-            BeatTrackerOnnx.ANALYZER_ID,
+            LEGACY_MD_ANALYZER_ID,
         )
         else -> listOf(analyzerId)
     }
@@ -128,7 +117,7 @@ class TrackAnalyzer(
         // Single-pass decode: when vocal guard is active, decode 44.1 kHz stereo ONCE per window
         // and derive 22.05 kHz mono in memory instead of opening/seeking the file 4 times.
         val windowMs = if (analyzerId == FastBeatTrackerOnnx.SMALL_ANALYZER_ID) SMALL_WINDOW_MS else WINDOW_MS
-        val decodeSr = if (wantVocal) VocalClashAnalyzer.SAMPLE_RATE else BeatTrackerOnnx.SAMPLE_RATE
+        val decodeSr = if (wantVocal) VocalClashAnalyzer.SAMPLE_RATE else FastBeatTrackerOnnx.SAMPLE_RATE
         val introDecoded = decoder.decodeWindow(
             contentUri = track.contentUri,
             filePath = track.filePath,
@@ -157,31 +146,31 @@ class TrackAnalyzer(
 
         currentCoroutineContext().ensureActive()
 
-        val introMono22k = if (decodeSr == BeatTrackerOnnx.SAMPLE_RATE) {
+        val introMono22k = if (decodeSr == FastBeatTrackerOnnx.SAMPLE_RATE) {
             introDecoded.mono
         } else {
-            OfflinePcmDecoder.resample(introDecoded.mono, decodeSr, BeatTrackerOnnx.SAMPLE_RATE)
+            OfflinePcmDecoder.resample(introDecoded.mono, decodeSr, FastBeatTrackerOnnx.SAMPLE_RATE)
         }
         val outroMono22k = if (outroDecoded === introDecoded) {
             introMono22k
-        } else if (decodeSr == BeatTrackerOnnx.SAMPLE_RATE) {
+        } else if (decodeSr == FastBeatTrackerOnnx.SAMPLE_RATE) {
             outroDecoded.mono
         } else {
-            OfflinePcmDecoder.resample(outroDecoded.mono, decodeSr, BeatTrackerOnnx.SAMPLE_RATE)
+            OfflinePcmDecoder.resample(outroDecoded.mono, decodeSr, FastBeatTrackerOnnx.SAMPLE_RATE)
         }
 
-        var introEnv = SignalFeatures.computeEnvelope(introMono22k, BeatTrackerOnnx.SAMPLE_RATE, introDecoded.actualStartMs)
+        var introEnv = SignalFeatures.computeEnvelope(introMono22k, FastBeatTrackerOnnx.SAMPLE_RATE, introDecoded.actualStartMs)
         var outroEnv = if (outroDecoded === introDecoded) {
             introEnv
         } else {
-            SignalFeatures.computeEnvelope(outroMono22k, BeatTrackerOnnx.SAMPLE_RATE, outroDecoded.actualStartMs)
+            SignalFeatures.computeEnvelope(outroMono22k, FastBeatTrackerOnnx.SAMPLE_RATE, outroDecoded.actualStartMs)
         }
 
         val (audibleStart, _) = SignalFeatures.findAudibleBounds(introEnv, 0L, dur)
         val (_, audibleEnd) = SignalFeatures.findAudibleBounds(outroEnv, 0L, dur)
 
-        val introKey = SignalFeatures.detectKey(introMono22k, BeatTrackerOnnx.SAMPLE_RATE)
-        val outroKey = if (outroDecoded === introDecoded) introKey else SignalFeatures.detectKey(outroMono22k, BeatTrackerOnnx.SAMPLE_RATE)
+        val introKey = SignalFeatures.detectKey(introMono22k, FastBeatTrackerOnnx.SAMPLE_RATE)
+        val outroKey = if (outroDecoded === introDecoded) introKey else SignalFeatures.detectKey(outroMono22k, FastBeatTrackerOnnx.SAMPLE_RATE)
         val tDsp = System.nanoTime()
 
         val introGrid = if (analyzerId == DSP_ONLY_ANALYZER_ID) {
@@ -296,7 +285,6 @@ class TrackAnalyzer(
         when (analyzerId) {
             FastBeatTrackerOnnx.SMALL_ANALYZER_ID -> smallBeatTracker.analyzeWindow(mono22k, actualStartMs)
             FastBeatTrackerOnnx.ANALYZER_ID -> fastBeatTracker.analyzeWindow(mono22k, actualStartMs)
-            BeatTrackerOnnx.ANALYZER_ID -> beatTracker.analyzeWindow(mono22k, actualStartMs)
             else -> null
         }
     } catch (ce: CancellationException) {
@@ -342,9 +330,10 @@ class TrackAnalyzer(
 
     companion object {
         private const val TAG = "ClearMusicAnalyzer"
+        private const val LEGACY_MD_ANALYZER_ID = "md_beat_1"
         private const val DSP_ONLY_ANALYZER_ID = "dsp_only_1"
-        private const val SMALL_WINDOW_MS = 24_000L // Matches TransitionPlanner maxOverlapMs; ~35% faster O(T^2) attention
-        private const val WINDOW_MS = 29_800L // Single 1500-frame beat_this / md_beat_this chunk
+        private const val SMALL_WINDOW_MS = 24_000L // Matches TransitionPlanner maxOverlapMs; ~36% faster O(T^2) attention
+        private const val WINDOW_MS = 29_800L // Single 1500-frame beat_this chunk
         private const val SINGLE_WINDOW_THRESHOLD_MS = 50_000L
         private const val MIN_ANALYZE_DURATION_MS = 12_000L
     }

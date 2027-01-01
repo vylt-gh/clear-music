@@ -310,14 +310,10 @@ fun SettingsScreen(
             item {
                 SettingsCard(title = "Automix") {
                     val beatInstalled = automixModelStates[ModelPackId.BEAT_THIS_SMALL] is PackDownloadState.Installed ||
-                        automixModelStates[ModelPackId.BEAT_THIS_FAST] is PackDownloadState.Installed ||
-                        automixModelStates[ModelPackId.MD_BEAT_THIS_GPU] is PackDownloadState.Installed ||
-                        automixModelStates[ModelPackId.MD_BEAT_THIS] is PackDownloadState.Installed
+                        automixModelStates[ModelPackId.BEAT_THIS_FAST] is PackDownloadState.Installed
                     val selectedBeatInstalled = when (settings.automixBeatEngine) {
                         AutomixBeatEngine.SMALL -> automixModelStates[ModelPackId.BEAT_THIS_SMALL] is PackDownloadState.Installed
                         AutomixBeatEngine.FAST -> automixModelStates[ModelPackId.BEAT_THIS_FAST] is PackDownloadState.Installed
-                        AutomixBeatEngine.DIFFUSION -> automixModelStates[ModelPackId.MD_BEAT_THIS_GPU] is PackDownloadState.Installed ||
-                            automixModelStates[ModelPackId.MD_BEAT_THIS] is PackDownloadState.Installed
                     }
                     val vocalInstalled = automixModelStates[ModelPackId.VOCAL_GUARD_UMX] is PackDownloadState.Installed
 
@@ -395,9 +391,8 @@ fun SettingsScreen(
                         Spacer(modifier = Modifier.height(6.dp))
                         SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                             val engines = listOf(
-                                AutomixBeatEngine.SMALL to "Small",
-                                AutomixBeatEngine.FAST to "Fast",
-                                AutomixBeatEngine.DIFFUSION to "Diffusion",
+                                AutomixBeatEngine.SMALL to "Small (2.1M · 15 MB)",
+                                AutomixBeatEngine.FAST to "Fast (20M · 83 MB)",
                             )
                             engines.forEachIndexed { idx, (engine, label) ->
                                 SegmentedButton(
@@ -1046,9 +1041,7 @@ private fun AutomixModelsSheet(
     val anyMissing = listOf(ModelPackId.BEAT_THIS_SMALL, ModelPackId.VOCAL_GUARD_UMX)
         .any { modelStates[it] !is PackDownloadState.Installed }
     val beatInstalled = modelStates[ModelPackId.BEAT_THIS_SMALL] is PackDownloadState.Installed ||
-        modelStates[ModelPackId.BEAT_THIS_FAST] is PackDownloadState.Installed ||
-        modelStates[ModelPackId.MD_BEAT_THIS_GPU] is PackDownloadState.Installed ||
-        modelStates[ModelPackId.MD_BEAT_THIS] is PackDownloadState.Installed
+        modelStates[ModelPackId.BEAT_THIS_FAST] is PackDownloadState.Installed
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
