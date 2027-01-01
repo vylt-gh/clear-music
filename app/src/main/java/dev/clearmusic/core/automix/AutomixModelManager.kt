@@ -30,9 +30,33 @@ enum class ModelPackId(
     val subtitle: String,
     val files: List<ModelFileSpec>,
 ) {
+    MD_BEAT_THIS_GPU(
+        title = "md_beat_this GPU (FP32 Vulkan)",
+        subtitle = "Full-precision Adreno/Vulkan model · fastest & best · 82.6 MB",
+        files = listOf(
+            ModelFileSpec(
+                fileName = "md_beat_mel.onnx",
+                url = "https://huggingface.co/Dvaro/autochart-audio/resolve/main/md-beat-1/md_beat_mel.onnx",
+                sizeBytes = 4_469_117L,
+                sha256 = "9803c2fe5f7af20abe118bc1971316661dde6b0b1151be54ca5ca7755c958b77",
+            ),
+            ModelFileSpec(
+                fileName = "md_beat_frontend.onnx",
+                url = "https://huggingface.co/Dvaro/autochart-audio/resolve/main/md-beat-1/md_beat_frontend.onnx",
+                sizeBytes = 5_617_552L,
+                sha256 = "e57ac78a0f72230184647ae21a58d60a5640223ca22cc038c65c42a7c16a716d",
+            ),
+            ModelFileSpec(
+                fileName = "md_beat_core.onnx",
+                url = "https://huggingface.co/Dvaro/autochart-audio/resolve/main/md-beat-1/md_beat_core.onnx",
+                sizeBytes = 76_521_828L,
+                sha256 = "40a11f685017d785ea875b91a035d8b8de637f17a764cf09d20187c3b5d245ae",
+            ),
+        ),
+    ),
     MD_BEAT_THIS(
         title = "md_beat_this (ISMIR 2026)",
-        subtitle = "Masked-diffusion beat & downbeat tracker · 26.8 MB",
+        subtitle = "Compact quantized beat & downbeat tracker · 26.8 MB",
         files = listOf(
             ModelFileSpec(
                 fileName = "md_beat_mel.onnx",
@@ -137,7 +161,8 @@ class AutomixModelManager(context: Context) {
     }
 
     fun downloadAllMissing() {
-        for (pack in ModelPackId.entries) {
+        val recommended = listOf(ModelPackId.MD_BEAT_THIS_GPU, ModelPackId.VOCAL_GUARD_UMX)
+        for (pack in recommended) {
             if (!isInstalled(pack)) downloadPack(pack)
         }
     }
@@ -150,9 +175,14 @@ class AutomixModelManager(context: Context) {
 
     fun deletePack(pack: ModelPackId) {
         cancelDownload(pack)
+        val retainedByOthers = ModelPackId.entries
+            .filter { it != pack && isInstalled(it) }
+            .flatMapTo(HashSet()) { other -> other.files.map { it.fileName } }
         for (spec in pack.files) {
-            fileFor(spec.fileName).delete()
-            fileFor("${spec.fileName}.part").delete()
+            if (spec.fileName !in retainedByOthers) {
+                fileFor(spec.fileName).delete()
+                fileFor("${spec.fileName}.part").delete()
+            }
         }
         setState(pack, PackDownloadState.NotInstalled)
     }

@@ -32,7 +32,14 @@ class BeatTrackerOnnx(
     private var frontendSession: OrtSession? = null
     private var coreSession: OrtSession? = null
 
-    fun isReady(): Boolean = modelManager.isInstalled(ModelPackId.MD_BEAT_THIS)
+    private var activeBackend: String = "CPU"
+    private var gpuDisabledForSession: Boolean = false
+
+    fun isReady(): Boolean =
+        modelManager.isInstalled(ModelPackId.MD_BEAT_THIS_GPU) ||
+            modelManager.isInstalled(ModelPackId.MD_BEAT_THIS)
+
+    fun backendLabel(): String = activeBackend
 
     suspend fun analyzeWindow(
         mono22k: FloatArray,
@@ -70,6 +77,8 @@ class BeatTrackerOnnx(
         val predBeats = ArrayList<BooleanArray>(starts.size)
         val predDownbeats = ArrayList<BooleanArray>(starts.size)
 
+        var activeFe = feS
+        var activeCore = coreS
         for (i in starts.indices) {
             currentCoroutineContext().ensureActive()
             val start = starts[i]
@@ -94,17 +103,45 @@ class BeatTrackerOnnx(
                 }
             }
 
-            val features = runFrontend(e, feS, chunkMel) ?: return null
-            val (cBeat, cDownbeat) = runMaskedDiffusion(
-                env = e,
-                core = coreS,
-                features = features,
-                validLen = validChunkLen,
-                prefixBeat = prefixBeat,
-                prefixDownbeat = prefixDownbeat,
-            )
-            predBeats.add(cBeat)
-            predDownbeats.add(cDownbeat)
+            val (features, beatPair) = try {
+                val f = runFrontend(e, activeFe, chunkMel) ?: return null
+                val bp = runMaskedDiffusion(
+                    env = e,
+                    core = activeCore,
+                    features = f,
+                    validLen = validChunkLen,
+                    prefixBeat = prefixBeat,
+                    prefixDownbeat = prefixDownbeat,
+                )
+                f to bp
+            } catch (ex: kotlinx.coroutines.CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
+                if (activeBackend != "CPU") {
+                    Log.w(TAG, "$activeBackend inference failed, falling back to CPU", ex)
+                    gpuDisabledForSession = true
+                    releaseCoreAndFrontendLocked()
+                    ensureSessionsLocked()
+                    activeFe = frontendSession ?: return null
+                    activeCore = coreSession ?: return null
+                    val f = runFrontend(e, activeFe, chunkMel) ?: return null
+                    val bp = runMaskedDiffusion(
+                        env = e,
+                        core = activeCore,
+                        features = f,
+                        validLen = validChunkLen,
+                        prefixBeat = prefixBeat,
+                        prefixDownbeat = prefixDownbeat,
+                    )
+                    f to bp
+                } else {
+                    throw ex
+                }
+            }
+            @Suppress("UNUSED_VARIABLE")
+            val ignored = features
+            predBeats.add(beatPair.first)
+            predDownbeats.add(beatPair.second)
         }
 
         // 3. Aggregate chunk predictions back to full spectrogram length
@@ -128,7 +165,7 @@ class BeatTrackerOnnx(
         )
         Log.i(
             TAG,
-            "md_beat_this analyzed ${winDurMs}ms window in ${elapsedMs}ms: bpm=${"%.1f".format(grid.bpm)} " +
+            "md_beat_this [$activeBackend] analyzed ${winDurMs}ms window in ${elapsedMs}ms: bpm=${"%.1f".format(grid.bpm)} " +
                 "conf=${"%.2f".format(grid.bpmConfidence)} stab=${"%.2f".format(grid.tempoStability)} " +
                 "beats=${grid.beatTimesMs.size} downbeats=${grid.downbeatTimesMs.size}",
         )
@@ -136,43 +173,99 @@ class BeatTrackerOnnx(
     }
 
     suspend fun release() = mutex.withLock {
+        releaseCoreAndFrontendLocked()
+        runCatching { melSession?.close() }
+        melSession = null
+    }
+
+    private fun releaseCoreAndFrontendLocked() {
         runCatching { coreSession?.close() }
         runCatching { frontendSession?.close() }
-        runCatching { melSession?.close() }
         coreSession = null
         frontendSession = null
-        melSession = null
     }
 
     private fun ensureSessionsLocked() {
         if (melSession != null && frontendSession != null && coreSession != null) return
         val ortEnv = env ?: OrtEnvironment.getEnvironment().also { env = it }
-        val opts = OrtSession.SessionOptions().apply {
-            // Cap intra-op threads to 2 and disable busy-spinning so Compose UI/RenderThread and
-            // audio retain full headroom on 4-big + 4-little mobile SoCs (prevents 400% CPU / thermal lag).
-            setIntraOpNumThreads(2)
+
+        if (melSession == null) {
+            val melOpts = baseCpuOptions(threads = 2)
+            try {
+                melSession = ortEnv.createSession(modelManager.fileFor("md_beat_mel.onnx").absolutePath, melOpts)
+            } finally {
+                melOpts.close()
+            }
+        }
+
+        val useGpuModel = modelManager.isInstalled(ModelPackId.MD_BEAT_THIS_GPU)
+        val feFile = if (useGpuModel) "md_beat_frontend.onnx" else "md_beat_frontend_cpu.onnx"
+        val coreFile = if (useGpuModel) "md_beat_core.onnx" else "md_beat_core_cpu.onnx"
+        val fePath = modelManager.fileFor(feFile).absolutePath
+        val corePath = modelManager.fileFor(coreFile).absolutePath
+
+        if (!gpuDisabledForSession) {
+            // 1. Prefer WebGPU (Vulkan via Dawn on Adreno 810): verified on A059P (394 MB RAM, ~43% CPU).
+            //    NNAPI-FP16 is skipped because ORT fails at runtime on md_beat_this ("0 size output").
+            if (tryCreatePair(ortEnv, fePath, corePath, "WebGPU") { addWebGPU(emptyMap()) }) return
+            // 2. Fallback: XNNPACK accelerated CPU kernels
+            if (tryCreatePair(ortEnv, fePath, corePath, "XNNPACK") { addXnnpack(emptyMap()) }) return
+        }
+
+        // 4. Final safe fallback: CPU (2 threads, no busy-spin)
+        val cpuOpts = baseCpuOptions(threads = 2)
+        try {
+            frontendSession = ortEnv.createSession(fePath, cpuOpts)
+            coreSession = ortEnv.createSession(corePath, cpuOpts)
+            activeBackend = "CPU"
+            Log.i(TAG, "Loaded md_beat_this on CPU ($coreFile)")
+        } catch (e: Exception) {
+            releaseCoreAndFrontendLocked()
+            throw e
+        } finally {
+            cpuOpts.close()
+        }
+    }
+
+    private fun tryCreatePair(
+        ortEnv: OrtEnvironment,
+        fePath: String,
+        corePath: String,
+        label: String,
+        configureEp: OrtSession.SessionOptions.() -> Unit,
+    ): Boolean {
+        val opts = baseCpuOptions(threads = 2)
+        return try {
+            opts.configureEp()
+            val fe = ortEnv.createSession(fePath, opts)
+            val core = try {
+                ortEnv.createSession(corePath, opts)
+            } catch (e: Exception) {
+                runCatching { fe.close() }
+                throw e
+            }
+            frontendSession = fe
+            coreSession = core
+            activeBackend = label
+            Log.i(TAG, "Loaded md_beat_this on $label (${corePath.substringAfterLast('/')})")
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "EP $label unavailable for md_beat_this: ${e.message}")
+            releaseCoreAndFrontendLocked()
+            false
+        } finally {
+            opts.close()
+        }
+    }
+
+    private fun baseCpuOptions(threads: Int): OrtSession.SessionOptions =
+        OrtSession.SessionOptions().apply {
+            setIntraOpNumThreads(threads)
             setInterOpNumThreads(1)
             addConfigEntry("session.intra_op.allow_spinning", "0")
             addConfigEntry("session.inter_op.allow_spinning", "0")
             setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
         }
-        try {
-            melSession = ortEnv.createSession(modelManager.fileFor("md_beat_mel.onnx").absolutePath, opts)
-            frontendSession = ortEnv.createSession(modelManager.fileFor("md_beat_frontend_cpu.onnx").absolutePath, opts)
-            coreSession = ortEnv.createSession(modelManager.fileFor("md_beat_core_cpu.onnx").absolutePath, opts)
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to create ONNX sessions for md_beat_this", e)
-            runCatching { melSession?.close() }
-            runCatching { frontendSession?.close() }
-            runCatching { coreSession?.close() }
-            melSession = null
-            frontendSession = null
-            coreSession = null
-            throw e
-        } finally {
-            opts.close()
-        }
-    }
 
     private fun runMel(env: OrtEnvironment, session: OrtSession, wav: FloatArray): FloatArray? {
         val tensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(wav), longArrayOf(wav.size.toLong()))

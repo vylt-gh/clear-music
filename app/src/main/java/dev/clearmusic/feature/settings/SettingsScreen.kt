@@ -308,7 +308,8 @@ fun SettingsScreen(
 
             item {
                 SettingsCard(title = "Automix") {
-                    val beatInstalled = automixModelStates[ModelPackId.MD_BEAT_THIS] is PackDownloadState.Installed
+                    val beatInstalled = automixModelStates[ModelPackId.MD_BEAT_THIS_GPU] is PackDownloadState.Installed ||
+                        automixModelStates[ModelPackId.MD_BEAT_THIS] is PackDownloadState.Installed
                     val vocalInstalled = automixModelStates[ModelPackId.VOCAL_GUARD_UMX] is PackDownloadState.Installed
 
                     ToggleRow(
@@ -1006,7 +1007,8 @@ private fun AutomixModelsSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val anyMissing = ModelPackId.entries.any { modelStates[it] !is PackDownloadState.Installed }
-    val beatInstalled = modelStates[ModelPackId.MD_BEAT_THIS] is PackDownloadState.Installed
+    val beatInstalled = modelStates[ModelPackId.MD_BEAT_THIS_GPU] is PackDownloadState.Installed ||
+        modelStates[ModelPackId.MD_BEAT_THIS] is PackDownloadState.Installed
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
