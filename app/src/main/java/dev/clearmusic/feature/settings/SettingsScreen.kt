@@ -36,6 +36,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOff
@@ -44,6 +46,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SegmentedButton
@@ -59,6 +62,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -83,7 +87,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import dev.clearmusic.BuildConfig
+import dev.clearmusic.core.automix.AutomixUiState
+import dev.clearmusic.core.automix.ModelPackId
+import dev.clearmusic.core.automix.PackDownloadState
 import dev.clearmusic.core.data.AppTheme
+import dev.clearmusic.core.data.AutomixStyle
 import dev.clearmusic.core.data.FolderFilterMode
 import dev.clearmusic.core.data.FolderUriResolver
 import dev.clearmusic.core.data.LibraryFilter
@@ -94,6 +102,7 @@ import dev.clearmusic.feature.common.BOTTOM_PILL_CLEARANCE
 import dev.clearmusic.feature.common.FloatingGradientHeader
 import dev.clearmusic.feature.common.gradientHeaderTopPadding
 import dev.clearmusic.feature.common.topEdgeFade
+import java.util.Locale
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -101,14 +110,27 @@ import kotlin.math.roundToInt
 fun SettingsScreen(
     settings: MusicSettings,
     folders: List<MusicFolder>,
+    automixUiState: AutomixUiState,
+    automixModelStates: Map<ModelPackId, PackDownloadState>,
+    automixCachedTracks: Int,
+    automixCacheBytes: Long,
+    totalTrackCount: Int,
     onUpdateSettings: ((MusicSettings) -> MusicSettings) -> Unit,
     onRescanLibrary: () -> Unit,
     onClearLyricsCache: () -> Unit,
+    onDownloadModelPack: (ModelPackId) -> Unit,
+    onDownloadAllModels: () -> Unit,
+    onCancelModelDownload: (ModelPackId) -> Unit,
+    onDeleteModelPack: (ModelPackId) -> Unit,
+    onAnalyzeLibrary: () -> Unit,
+    onCancelAnalyzeLibrary: () -> Unit,
+    onClearAutomixCache: () -> Unit,
     onRerunOnboarding: () -> Unit,
 ) {
     val context = LocalContext.current
     var showFolderPicker by rememberSaveable { mutableStateOf(false) }
     var showLyricsPriority by rememberSaveable { mutableStateOf(false) }
+    var showAutomixModels by rememberSaveable { mutableStateOf(false) }
     var folderPickerError by rememberSaveable { mutableStateOf<String?>(null) }
 
     val documentTreeLauncher = rememberLauncherForActivityResult(
@@ -178,9 +200,28 @@ fun SettingsScreen(
         )
     }
 
+    if (showAutomixModels) {
+        AutomixModelsSheet(
+            modelStates = automixModelStates,
+            automixUiState = automixUiState,
+            cachedTracks = automixCachedTracks,
+            cacheBytes = automixCacheBytes,
+            totalTrackCount = totalTrackCount,
+            onDownloadPack = onDownloadModelPack,
+            onDownloadAll = onDownloadAllModels,
+            onCancelDownload = onCancelModelDownload,
+            onDeletePack = onDeleteModelPack,
+            onAnalyzeLibrary = onAnalyzeLibrary,
+            onCancelAnalyzeLibrary = onCancelAnalyzeLibrary,
+            onClearCache = onClearAutomixCache,
+            onDismiss = { showAutomixModels = false },
+        )
+    }
+
     val topPad = gradientHeaderTopPadding(extra = 96.dp)
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     var blurDraft by remember(settings.liquidGlassBlur) { mutableFloatStateOf(settings.liquidGlassBlur.toFloat()) }
+    var stretchDraft by remember(settings.automixMaxStretchPct) { mutableFloatStateOf(settings.automixMaxStretchPct.toFloat()) }
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
@@ -262,6 +303,127 @@ fun SettingsScreen(
                         checked = settings.livingBackgroundEnabled,
                         onCheckedChange = { enabled -> onUpdateSettings { it.copy(livingBackgroundEnabled = enabled) } },
                     )
+                }
+            }
+
+            item {
+                SettingsCard(title = "Automix") {
+                    val beatInstalled = automixModelStates[ModelPackId.MD_BEAT_THIS] is PackDownloadState.Installed
+                    val vocalInstalled = automixModelStates[ModelPackId.VOCAL_GUARD_UMX] is PackDownloadState.Installed
+
+                    ToggleRow(
+                        title = "AI Automix",
+                        subtitle = "Beat-matched transitions with Rubber Band R3 & bass-swap EQ",
+                        checked = settings.automixEnabled,
+                        onCheckedChange = { enabled -> onUpdateSettings { it.copy(automixEnabled = enabled) } },
+                    )
+
+                    if (settings.automixEnabled) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text("Transition style", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                            AutomixStyle.entries.forEachIndexed { idx, style ->
+                                SegmentedButton(
+                                    selected = settings.automixStyle == style,
+                                    onClick = { onUpdateSettings { it.copy(automixStyle = style) } },
+                                    shape = SegmentedButtonDefaults.itemShape(idx, AutomixStyle.entries.size),
+                                    colors = SegmentedButtonDefaults.colors(
+                                        activeContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.20f),
+                                        activeContentColor = MaterialTheme.colorScheme.onSurface,
+                                        inactiveContainerColor = Color.Transparent,
+                                        inactiveContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    ),
+                                    icon = {},
+                                ) {
+                                    Text(
+                                        text = style.displayName,
+                                        fontSize = 13.sp,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("Max tempo match", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                            Text(
+                                text = "±${stretchDraft.roundToInt()}%",
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Slider(
+                            value = stretchDraft,
+                            onValueChange = { stretchDraft = it },
+                            onValueChangeFinished = {
+                                val next = stretchDraft.roundToInt().coerceIn(3, 12)
+                                onUpdateSettings { it.copy(automixMaxStretchPct = next) }
+                            },
+                            valueRange = 3f..12f,
+                            steps = 8,
+                        )
+
+                        ToggleRow(
+                            title = "Vocal-clash guard",
+                            subtitle = if (vocalInstalled) {
+                                "Avoids overlapping lead vocals via Open-Unmix HQ"
+                            } else {
+                                "Download Vocal Guard model below to enable"
+                            },
+                            checked = settings.automixVocalGuardEnabled,
+                            onCheckedChange = { enabled -> onUpdateSettings { it.copy(automixVocalGuardEnabled = enabled) } },
+                        )
+                    }
+
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                        modifier = Modifier.padding(vertical = 8.dp),
+                    )
+                    val modelStatusSummary = when {
+                        automixUiState.libraryAnalyzing ->
+                            "Analyzing library (${automixUiState.libraryProgressDone}/${automixUiState.libraryProgressTotal})…"
+                        !beatInstalled -> "Download AI beat model (26.8 MB)"
+                        vocalInstalled -> "All models ready · $automixCachedTracks tracks cached"
+                        else -> "Beat model ready · $automixCachedTracks tracks cached"
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { showAutomixModels = true }
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "AI models & library cache",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                text = modelStatusSummary,
+                                fontSize = 12.5.sp,
+                                color = if (!beatInstalled && settings.automixEnabled) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = "Manage Automix AI models",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
 
@@ -817,6 +979,226 @@ private fun LyricsPrioritySheet(
                             }
                         }
                     }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(22.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AutomixModelsSheet(
+    modelStates: Map<ModelPackId, PackDownloadState>,
+    automixUiState: AutomixUiState,
+    cachedTracks: Int,
+    cacheBytes: Long,
+    totalTrackCount: Int,
+    onDownloadPack: (ModelPackId) -> Unit,
+    onDownloadAll: () -> Unit,
+    onCancelDownload: (ModelPackId) -> Unit,
+    onDeletePack: (ModelPackId) -> Unit,
+    onAnalyzeLibrary: () -> Unit,
+    onCancelAnalyzeLibrary: () -> Unit,
+    onClearCache: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val anyMissing = ModelPackId.entries.any { modelStates[it] !is PackDownloadState.Installed }
+    val beatInstalled = modelStates[ModelPackId.MD_BEAT_THIS] is PackDownloadState.Installed
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Automix AI models", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                if (anyMissing) {
+                    TextButton(onClick = onDownloadAll) {
+                        Text("Download all")
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "Models are downloaded on demand and run 100% locally. Analysis runs once per track and is cached permanently.",
+                fontSize = 12.5.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                ModelPackId.entries.forEach { pack ->
+                    val state = modelStates[pack] ?: PackDownloadState.NotInstalled
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = pack.title,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = pack.subtitle,
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            when (state) {
+                                PackDownloadState.NotInstalled -> {
+                                    IconButton(onClick = { onDownloadPack(pack) }) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Download,
+                                            contentDescription = "Download ${pack.title}",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                }
+                                is PackDownloadState.Downloading -> {
+                                    IconButton(onClick = { onCancelDownload(pack) }) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Cancel download",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                PackDownloadState.Installed -> {
+                                    IconButton(onClick = { onDeletePack(pack) }) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DeleteOutline,
+                                            contentDescription = "Delete ${pack.title}",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                is PackDownloadState.Error -> {
+                                    TextButton(onClick = { onDownloadPack(pack) }) {
+                                        Text("Retry")
+                                    }
+                                }
+                            }
+                        }
+
+                        when (state) {
+                            is PackDownloadState.Downloading -> {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                LinearProgressIndicator(
+                                    progress = { state.progress.coerceIn(0f, 1f) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                val doneMb = state.bytesDone / (1024.0 * 1024.0)
+                                val totMb = state.bytesTotal / (1024.0 * 1024.0)
+                                Text(
+                                    text = String.format(Locale.US, "%.1f / %.1f MB", doneMb, totMb),
+                                    fontSize = 11.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            PackDownloadState.Installed -> {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "Installed & verified",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            is PackDownloadState.Error -> {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = state.message,
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                            PackDownloadState.NotInstalled -> Unit
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Text("Library analysis cache", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(modifier = Modifier.height(4.dp))
+            val cacheMb = cacheBytes / (1024.0 * 1024.0)
+            Text(
+                text = String.format(
+                    Locale.US,
+                    "%d of %d tracks analyzed (%.2f MB). Upcoming tracks analyze automatically; pre-analyzing makes shuffle instant.",
+                    cachedTracks,
+                    totalTrackCount,
+                    cacheMb,
+                ),
+                fontSize = 12.5.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            if (automixUiState.libraryAnalyzing) {
+                Spacer(modifier = Modifier.height(10.dp))
+                val frac = if (automixUiState.libraryProgressTotal > 0) {
+                    automixUiState.libraryProgressDone.toFloat() / automixUiState.libraryProgressTotal.toFloat()
+                } else {
+                    0f
+                }
+                LinearProgressIndicator(
+                    progress = { frac.coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Analyzing ${automixUiState.libraryProgressDone} / ${automixUiState.libraryProgressTotal}…",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                FilledTonalButton(
+                    onClick = if (automixUiState.libraryAnalyzing) onCancelAnalyzeLibrary else onAnalyzeLibrary,
+                    enabled = beatInstalled && totalTrackCount > 0,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(if (automixUiState.libraryAnalyzing) "Stop" else "Analyze library")
+                }
+                TextButton(
+                    onClick = onClearCache,
+                    enabled = cachedTracks > 0 && !automixUiState.libraryAnalyzing,
+                ) {
+                    Text("Clear cache")
                 }
             }
 

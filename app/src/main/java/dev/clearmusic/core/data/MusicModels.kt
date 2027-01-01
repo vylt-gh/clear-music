@@ -86,6 +86,16 @@ enum class RepeatMode {
     ONE,
 }
 
+enum class AutomixStyle(
+    val displayName: String,
+    val targetBars: Int,
+    val minBars: Int,
+) {
+    CONSERVATIVE("Conservative", targetBars = 4, minBars = 4),
+    BALANCED("Balanced", targetBars = 8, minBars = 4),
+    CLUB("Club", targetBars = 16, minBars = 8),
+}
+
 data class MusicSettings(
     val onboardingCompleted: Boolean = false,
     val appTheme: AppTheme = AppTheme.SYSTEM,
@@ -99,6 +109,10 @@ data class MusicSettings(
     val includedFolders: Set<String> = emptySet(),
     val lrclibEnabled: Boolean = false,
     val lyricsSourceOrder: List<LyricsSource> = LyricsSource.DEFAULT_ORDER,
+    val automixEnabled: Boolean = false,
+    val automixStyle: AutomixStyle = AutomixStyle.BALANCED,
+    val automixMaxStretchPct: Int = 7,
+    val automixVocalGuardEnabled: Boolean = true,
     val sortOrder: TrackSortOrder = TrackSortOrder.TITLE,
     val trackSortDirection: SortDirection = SortDirection.ASCENDING,
     val albumSortOrder: AlbumSortOrder = AlbumSortOrder.NAME,

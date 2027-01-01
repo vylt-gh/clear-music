@@ -76,6 +76,10 @@ class SettingsStore(context: Context) {
             .orEmpty()
         val sourceOrder = LyricsSource.normalizeOrder(parsedOrder)
 
+        val automixStyleName = prefs.getString(KEY_AUTOMIX_STYLE, AutomixStyle.BALANCED.name)
+        val automixStyle = AutomixStyle.entries.firstOrNull { it.name == automixStyleName }
+            ?: AutomixStyle.BALANCED
+
         return MusicSettings(
             onboardingCompleted = prefs.getBoolean(KEY_ONBOARDING_DONE, false),
             appTheme = AppTheme.entries.firstOrNull { it.name == themeName } ?: AppTheme.SYSTEM,
@@ -89,6 +93,10 @@ class SettingsStore(context: Context) {
             includedFolders = included,
             lrclibEnabled = prefs.getBoolean(KEY_LRCLIB_ENABLED, false),
             lyricsSourceOrder = sourceOrder,
+            automixEnabled = prefs.getBoolean(KEY_AUTOMIX_ENABLED, false),
+            automixStyle = automixStyle,
+            automixMaxStretchPct = prefs.getInt(KEY_AUTOMIX_MAX_STRETCH, 7).coerceIn(3, 12),
+            automixVocalGuardEnabled = prefs.getBoolean(KEY_AUTOMIX_VOCAL_GUARD, true),
             sortOrder = trackSort,
             trackSortDirection = trackDir,
             albumSortOrder = albumSort,
@@ -115,6 +123,10 @@ class SettingsStore(context: Context) {
                     KEY_LYRICS_SOURCE_ORDER,
                     LyricsSource.normalizeOrder(s.lyricsSourceOrder).joinToString(",") { it.name },
                 )
+                .putBoolean(KEY_AUTOMIX_ENABLED, s.automixEnabled)
+                .putString(KEY_AUTOMIX_STYLE, s.automixStyle.name)
+                .putInt(KEY_AUTOMIX_MAX_STRETCH, s.automixMaxStretchPct.coerceIn(3, 12))
+                .putBoolean(KEY_AUTOMIX_VOCAL_GUARD, s.automixVocalGuardEnabled)
                 .putString(KEY_SORT_ORDER, s.sortOrder.name)
                 .putString(KEY_TRACK_SORT_DIR, s.trackSortDirection.name)
                 .putString(KEY_ALBUM_SORT_ORDER, s.albumSortOrder.name)
@@ -138,6 +150,10 @@ class SettingsStore(context: Context) {
         private const val KEY_INCLUDED_FOLDERS = "included_folders"
         private const val KEY_LRCLIB_ENABLED = "lrclib_enabled"
         private const val KEY_LYRICS_SOURCE_ORDER = "lyrics_source_order"
+        private const val KEY_AUTOMIX_ENABLED = "automix_enabled"
+        private const val KEY_AUTOMIX_STYLE = "automix_style"
+        private const val KEY_AUTOMIX_MAX_STRETCH = "automix_max_stretch_pct"
+        private const val KEY_AUTOMIX_VOCAL_GUARD = "automix_vocal_guard_enabled"
         private const val KEY_SORT_ORDER = "sort_order"
         private const val KEY_TRACK_SORT_DIR = "track_sort_direction"
         private const val KEY_ALBUM_SORT_ORDER = "album_sort_order"

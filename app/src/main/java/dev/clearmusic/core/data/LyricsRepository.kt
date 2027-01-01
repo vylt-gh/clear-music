@@ -115,7 +115,7 @@ class LyricsRepository(
                         }
                         continue
                     }
-                    if (!canQueryOnline || artist == null || title == null) continue
+                    if (!canQueryOnline) continue
                     queriedOnline = true
                     val res = when (source) {
                         LyricsSource.BINIMUM -> fetchFromBinimum(artist, title, durationSec)
