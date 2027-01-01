@@ -66,7 +66,7 @@ class AutomixCoordinator(
             return
         }
 
-        val key = "${currentTrack.id}->${nextTrack.id}|${settings.automixStyle}|${settings.automixMaxStretchPct}|${settings.automixVocalGuardEnabled}|${analyzer.isBeatModelReady()}|${analyzer.isVocalModelReady()}"
+        val key = "${currentTrack.id}->${nextTrack.id}|${settings.automixStyle}|${settings.automixMaxStretchPct}|${settings.automixVocalGuardEnabled}|${settings.automixBeatEngine}|${analyzer.isBeatModelReady()}|${analyzer.isVocalModelReady()}"
         if (key == lastPairKey && (_currentPlan.value != null || pairPlanJob?.isActive == true)) {
             return
         }
@@ -78,8 +78,8 @@ class AutomixCoordinator(
         pairPlanJob = scope.launch {
             idleReleaseJob?.cancel()
             try {
-                val fromAnalysis = analyzer.getOrAnalyze(currentTrack, settings.automixVocalGuardEnabled)
-                val toAnalysis = analyzer.getOrAnalyze(nextTrack, settings.automixVocalGuardEnabled)
+                val fromAnalysis = analyzer.getOrAnalyze(currentTrack, settings.automixVocalGuardEnabled, settings.automixBeatEngine)
+                val toAnalysis = analyzer.getOrAnalyze(nextTrack, settings.automixVocalGuardEnabled, settings.automixBeatEngine)
                 val plan = TransitionPlanner.plan(
                     from = fromAnalysis,
                     to = toAnalysis,
@@ -131,6 +131,7 @@ class AutomixCoordinator(
     fun startAnalyzeEntireLibrary(tracks: List<Track>) {
         if (tracks.isEmpty() || libraryJob?.isActive == true) return
         val useVocal = settingsStore.settings.value.automixVocalGuardEnabled
+        val beatEngine = settingsStore.settings.value.automixBeatEngine
         idleReleaseJob?.cancel()
         updateUi {
             it.copy(
@@ -142,10 +143,10 @@ class AutomixCoordinator(
         libraryJob = scope.launch {
             try {
                 for ((idx, track) in tracks.withIndex()) {
-                    analyzer.getOrAnalyze(track, useVocal)
+                    analyzer.getOrAnalyze(track, useVocal, beatEngine)
                     updateUi { it.copy(libraryProgressDone = idx + 1) }
-                    // Thermal breather between tracks so the SoC stays cool and UI remains 120fps
-                    delay(180L)
+                    // Light breather between tracks so the SoC stays cool and UI remains 120fps
+                    delay(30L)
                 }
             } catch (ce: CancellationException) {
                 throw ce

@@ -91,6 +91,7 @@ import dev.clearmusic.core.automix.AutomixUiState
 import dev.clearmusic.core.automix.ModelPackId
 import dev.clearmusic.core.automix.PackDownloadState
 import dev.clearmusic.core.data.AppTheme
+import dev.clearmusic.core.data.AutomixBeatEngine
 import dev.clearmusic.core.data.AutomixStyle
 import dev.clearmusic.core.data.FolderFilterMode
 import dev.clearmusic.core.data.FolderUriResolver
@@ -308,8 +309,16 @@ fun SettingsScreen(
 
             item {
                 SettingsCard(title = "Automix") {
-                    val beatInstalled = automixModelStates[ModelPackId.MD_BEAT_THIS_GPU] is PackDownloadState.Installed ||
+                    val beatInstalled = automixModelStates[ModelPackId.BEAT_THIS_SMALL] is PackDownloadState.Installed ||
+                        automixModelStates[ModelPackId.BEAT_THIS_FAST] is PackDownloadState.Installed ||
+                        automixModelStates[ModelPackId.MD_BEAT_THIS_GPU] is PackDownloadState.Installed ||
                         automixModelStates[ModelPackId.MD_BEAT_THIS] is PackDownloadState.Installed
+                    val selectedBeatInstalled = when (settings.automixBeatEngine) {
+                        AutomixBeatEngine.SMALL -> automixModelStates[ModelPackId.BEAT_THIS_SMALL] is PackDownloadState.Installed
+                        AutomixBeatEngine.FAST -> automixModelStates[ModelPackId.BEAT_THIS_FAST] is PackDownloadState.Installed
+                        AutomixBeatEngine.DIFFUSION -> automixModelStates[ModelPackId.MD_BEAT_THIS_GPU] is PackDownloadState.Installed ||
+                            automixModelStates[ModelPackId.MD_BEAT_THIS] is PackDownloadState.Installed
+                    }
                     val vocalInstalled = automixModelStates[ModelPackId.VOCAL_GUARD_UMX] is PackDownloadState.Installed
 
                     ToggleRow(
@@ -380,6 +389,33 @@ fun SettingsScreen(
                             checked = settings.automixVocalGuardEnabled,
                             onCheckedChange = { enabled -> onUpdateSettings { it.copy(automixVocalGuardEnabled = enabled) } },
                         )
+
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text("Beat model", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                            val engines = listOf(
+                                AutomixBeatEngine.SMALL to "Small",
+                                AutomixBeatEngine.FAST to "Fast",
+                                AutomixBeatEngine.DIFFUSION to "Diffusion",
+                            )
+                            engines.forEachIndexed { idx, (engine, label) ->
+                                SegmentedButton(
+                                    selected = settings.automixBeatEngine == engine,
+                                    onClick = { onUpdateSettings { it.copy(automixBeatEngine = engine) } },
+                                    shape = SegmentedButtonDefaults.itemShape(idx, engines.size),
+                                    colors = SegmentedButtonDefaults.colors(
+                                        activeContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.20f),
+                                        activeContentColor = MaterialTheme.colorScheme.onSurface,
+                                        inactiveContainerColor = Color.Transparent,
+                                        inactiveContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    ),
+                                    icon = {},
+                                ) {
+                                    Text(label, fontSize = 12.5.sp, maxLines = 1, softWrap = false)
+                                }
+                            }
+                        }
                     }
 
                     HorizontalDivider(
@@ -389,7 +425,8 @@ fun SettingsScreen(
                     val modelStatusSummary = when {
                         automixUiState.libraryAnalyzing ->
                             "Analyzing library (${automixUiState.libraryProgressDone}/${automixUiState.libraryProgressTotal})…"
-                        !beatInstalled -> "Download AI beat model (26.8 MB)"
+                        !beatInstalled -> "Download AI beat model (15.0 MB)"
+                        !selectedBeatInstalled -> "Download ${settings.automixBeatEngine.name.lowercase()} beat model below"
                         vocalInstalled -> "All models ready · $automixCachedTracks tracks cached"
                         else -> "Beat model ready · $automixCachedTracks tracks cached"
                     }
@@ -1006,8 +1043,11 @@ private fun AutomixModelsSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val anyMissing = ModelPackId.entries.any { modelStates[it] !is PackDownloadState.Installed }
-    val beatInstalled = modelStates[ModelPackId.MD_BEAT_THIS_GPU] is PackDownloadState.Installed ||
+    val anyMissing = listOf(ModelPackId.BEAT_THIS_SMALL, ModelPackId.VOCAL_GUARD_UMX)
+        .any { modelStates[it] !is PackDownloadState.Installed }
+    val beatInstalled = modelStates[ModelPackId.BEAT_THIS_SMALL] is PackDownloadState.Installed ||
+        modelStates[ModelPackId.BEAT_THIS_FAST] is PackDownloadState.Installed ||
+        modelStates[ModelPackId.MD_BEAT_THIS_GPU] is PackDownloadState.Installed ||
         modelStates[ModelPackId.MD_BEAT_THIS] is PackDownloadState.Installed
 
     ModalBottomSheet(

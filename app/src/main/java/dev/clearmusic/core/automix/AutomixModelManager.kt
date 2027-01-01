@@ -30,6 +30,42 @@ enum class ModelPackId(
     val subtitle: String,
     val files: List<ModelFileSpec>,
 ) {
+    BEAT_THIS_SMALL(
+        title = "beat_this Small (Ultra-Fast)",
+        subtitle = "2.1M single-pass tracker · fastest scan · 15.0 MB",
+        files = listOf(
+            ModelFileSpec(
+                fileName = "logmel.onnx",
+                url = "https://huggingface.co/nilsbc/beat-this-onnx/resolve/main/logmel.onnx",
+                sizeBytes = 4_468_830L,
+                sha256 = "f5afa499f5a42b05ea89a214561170cd4b76f92d67d3227f7c9833e8d79bbb43",
+            ),
+            ModelFileSpec(
+                fileName = "beat_this_small0.onnx",
+                url = "https://huggingface.co/nilsbc/beat-this-onnx/resolve/main/beat_this_small0.onnx",
+                sizeBytes = 10_555_642L,
+                sha256 = "53fda6e96afae7f44d898fa5f020272eda967a92839306bf7a3d0898fb8a0d9a",
+            ),
+        ),
+    ),
+    BEAT_THIS_FAST(
+        title = "beat_this Fast (WebGPU · FP32)",
+        subtitle = "20M fine-tuned single-pass model · 82.6 MB",
+        files = listOf(
+            ModelFileSpec(
+                fileName = "beat_this_mel_fp32.onnx",
+                url = "https://huggingface.co/Dvaro/autochart-audio/resolve/main/beat-this-ft4-1/beat_this_mel_fp32.onnx",
+                sizeBytes = 4_469_612L,
+                sha256 = "c2cb6c713cca6a940f472fde3acc03ea7dbcf23ca404871d2cb664d9554f21ba",
+            ),
+            ModelFileSpec(
+                fileName = "beat_this_core_fp32.onnx",
+                url = "https://huggingface.co/Dvaro/autochart-audio/resolve/main/beat-this-ft4-1/beat_this_core_fp32.onnx",
+                sizeBytes = 82_099_071L,
+                sha256 = "d9c1f2d072aedf751b526df9ac807377a399b2e0e4ecbf82c766534371f3bbc8",
+            ),
+        ),
+    ),
     MD_BEAT_THIS_GPU(
         title = "md_beat_this GPU (FP32 Vulkan)",
         subtitle = "Full-precision Adreno/Vulkan model · fastest & best · 82.6 MB",
@@ -161,7 +197,7 @@ class AutomixModelManager(context: Context) {
     }
 
     fun downloadAllMissing() {
-        val recommended = listOf(ModelPackId.MD_BEAT_THIS_GPU, ModelPackId.VOCAL_GUARD_UMX)
+        val recommended = listOf(ModelPackId.BEAT_THIS_SMALL, ModelPackId.VOCAL_GUARD_UMX)
         for (pack in recommended) {
             if (!isInstalled(pack)) downloadPack(pack)
         }

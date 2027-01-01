@@ -79,6 +79,9 @@ class SettingsStore(context: Context) {
         val automixStyleName = prefs.getString(KEY_AUTOMIX_STYLE, AutomixStyle.BALANCED.name)
         val automixStyle = AutomixStyle.entries.firstOrNull { it.name == automixStyleName }
             ?: AutomixStyle.BALANCED
+        val automixBeatEngineName = prefs.getString(KEY_AUTOMIX_BEAT_ENGINE, null)
+        val automixBeatEngine = AutomixBeatEngine.entries.firstOrNull { it.name == automixBeatEngineName }
+            ?: AutomixBeatEngine.SMALL
 
         return MusicSettings(
             onboardingCompleted = prefs.getBoolean(KEY_ONBOARDING_DONE, false),
@@ -97,6 +100,7 @@ class SettingsStore(context: Context) {
             automixStyle = automixStyle,
             automixMaxStretchPct = prefs.getInt(KEY_AUTOMIX_MAX_STRETCH, 7).coerceIn(3, 12),
             automixVocalGuardEnabled = prefs.getBoolean(KEY_AUTOMIX_VOCAL_GUARD, true),
+            automixBeatEngine = automixBeatEngine,
             sortOrder = trackSort,
             trackSortDirection = trackDir,
             albumSortOrder = albumSort,
@@ -127,6 +131,7 @@ class SettingsStore(context: Context) {
                 .putString(KEY_AUTOMIX_STYLE, s.automixStyle.name)
                 .putInt(KEY_AUTOMIX_MAX_STRETCH, s.automixMaxStretchPct.coerceIn(3, 12))
                 .putBoolean(KEY_AUTOMIX_VOCAL_GUARD, s.automixVocalGuardEnabled)
+                .putString(KEY_AUTOMIX_BEAT_ENGINE, s.automixBeatEngine.name)
                 .putString(KEY_SORT_ORDER, s.sortOrder.name)
                 .putString(KEY_TRACK_SORT_DIR, s.trackSortDirection.name)
                 .putString(KEY_ALBUM_SORT_ORDER, s.albumSortOrder.name)
@@ -154,6 +159,7 @@ class SettingsStore(context: Context) {
         private const val KEY_AUTOMIX_STYLE = "automix_style"
         private const val KEY_AUTOMIX_MAX_STRETCH = "automix_max_stretch_pct"
         private const val KEY_AUTOMIX_VOCAL_GUARD = "automix_vocal_guard_enabled"
+        private const val KEY_AUTOMIX_BEAT_ENGINE = "automix_beat_engine"
         private const val KEY_SORT_ORDER = "sort_order"
         private const val KEY_TRACK_SORT_DIR = "track_sort_direction"
         private const val KEY_ALBUM_SORT_ORDER = "album_sort_order"

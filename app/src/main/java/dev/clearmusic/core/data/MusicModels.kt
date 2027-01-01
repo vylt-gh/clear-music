@@ -96,6 +96,12 @@ enum class AutomixStyle(
     CLUB("Club", targetBars = 16, minBars = 8),
 }
 
+enum class AutomixBeatEngine {
+    SMALL,
+    FAST,
+    DIFFUSION,
+}
+
 data class MusicSettings(
     val onboardingCompleted: Boolean = false,
     val appTheme: AppTheme = AppTheme.SYSTEM,
@@ -113,6 +119,7 @@ data class MusicSettings(
     val automixStyle: AutomixStyle = AutomixStyle.BALANCED,
     val automixMaxStretchPct: Int = 7,
     val automixVocalGuardEnabled: Boolean = true,
+    val automixBeatEngine: AutomixBeatEngine = AutomixBeatEngine.SMALL,
     val sortOrder: TrackSortOrder = TrackSortOrder.TITLE,
     val trackSortDirection: SortDirection = SortDirection.ASCENDING,
     val albumSortOrder: AlbumSortOrder = AlbumSortOrder.NAME,

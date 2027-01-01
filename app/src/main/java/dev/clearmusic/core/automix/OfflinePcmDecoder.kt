@@ -105,6 +105,7 @@ class OfflinePcmDecoder(context: Context) {
             var inputDone = false
             var outputDone = false
             val info = MediaCodec.BufferInfo()
+            var shortScratch = ShortArray(0)
 
             while (!outputDone) {
                 currentCoroutineContext().ensureActive()
@@ -175,22 +176,49 @@ class OfflinePcmDecoder(context: Context) {
                                         if (actualStartUs < 0L) {
                                             actualStartUs = bufPtsUs + (skipFrames * usPerFrame).toLong()
                                         }
+                                        val takeFrames = maxTake - skipFrames
                                         val basePos = info.offset + skipFrames * frameBytes
-                                        for (f in 0 until (maxTake - skipFrames)) {
-                                            val fOff = basePos + f * frameBytes
-                                            var sum = 0f
-                                            var lSample = 0f
-                                            var rSample = 0f
-                                            for (c in 0 until srcChannels) {
-                                                val s = readNormalizedSample(outBuf, fOff + c * bytesPerSample, pcmEncoding)
-                                                sum += s
-                                                if (c == 0) lSample = s
-                                                if (c == 1) rSample = s
+                                        if (pcmEncoding == AudioFormat.ENCODING_PCM_16BIT && (srcChannels == 2 || srcChannels == 1)) {
+                                            val sampleCount = takeFrames * srcChannels
+                                            if (shortScratch.size < sampleCount) shortScratch = ShortArray(sampleCount)
+                                            outBuf.position(basePos)
+                                            outBuf.limit(basePos + sampleCount * 2)
+                                            outBuf.asShortBuffer().get(shortScratch, 0, sampleCount)
+                                            val inv = 1f / 32768f
+                                            if (srcChannels == 2) {
+                                                for (f in 0 until takeFrames) {
+                                                    val idx = f * 2
+                                                    val lSample = (shortScratch[idx] * inv).coerceIn(-1f, 1f)
+                                                    val rSample = (shortScratch[idx + 1] * inv).coerceIn(-1f, 1f)
+                                                    monoBuf.add((lSample + rSample) * 0.5f)
+                                                    leftBuf?.add(lSample)
+                                                    rightBuf?.add(rSample)
+                                                }
+                                            } else {
+                                                for (f in 0 until takeFrames) {
+                                                    val s = (shortScratch[f] * inv).coerceIn(-1f, 1f)
+                                                    monoBuf.add(s)
+                                                    leftBuf?.add(s)
+                                                    rightBuf?.add(s)
+                                                }
                                             }
-                                            if (srcChannels == 1) rSample = lSample
-                                            monoBuf.add(sum / srcChannels)
-                                            leftBuf?.add(lSample)
-                                            rightBuf?.add(rSample)
+                                        } else {
+                                            for (f in 0 until takeFrames) {
+                                                val fOff = basePos + f * frameBytes
+                                                var sum = 0f
+                                                var lSample = 0f
+                                                var rSample = 0f
+                                                for (c in 0 until srcChannels) {
+                                                    val s = readNormalizedSample(outBuf, fOff + c * bytesPerSample, pcmEncoding)
+                                                    sum += s
+                                                    if (c == 0) lSample = s
+                                                    if (c == 1) rSample = s
+                                                }
+                                                if (srcChannels == 1) rSample = lSample
+                                                monoBuf.add(sum / srcChannels)
+                                                leftBuf?.add(lSample)
+                                                rightBuf?.add(rSample)
+                                            }
                                         }
                                     }
                                 }
@@ -266,33 +294,115 @@ class OfflinePcmDecoder(context: Context) {
     }
 
     companion object {
+        // Precomputed 17-tap symmetric Hann-windowed sinc lowpass kernel (cutoff = 0.5 Nyquist)
+        // for fast, zero-trig exact 2:1 decimation (44.1 kHz -> 22.05 kHz, 48 kHz -> 24 kHz).
+        private val DECIMATE_2X_KERNEL: FloatArray = run {
+            val halfTaps = 8
+            val len = halfTaps * 2 + 1
+            val raw = DoubleArray(len)
+            var sum = 0.0
+            for (i in 0 until len) {
+                val x = (i - halfTaps).toDouble()
+                val w = windowedSinc(x * 0.5, halfTaps * 0.5)
+                raw[i] = w
+                sum += w
+            }
+            FloatArray(len) { (raw[it] / sum).toFloat() }
+        }
+
+        // 64-phase precomputed Hann-windowed sinc table for arbitrary sample-rate ratios
+        // (e.g. 48 kHz -> 44.1 kHz or 48 kHz -> 22.05 kHz) — zero sin()/cos() in the sample loop.
+        private const val TABLE_PHASES = 64
+        private const val TABLE_HALF_TAPS = 8
+        private const val TABLE_TAPS = TABLE_HALF_TAPS * 2
+        private val POLYPHASE_DOWN_TABLE: Array<FloatArray> = buildPolyphaseTable(cutoff = 0.5)
+        private val POLYPHASE_UNITY_TABLE: Array<FloatArray> = buildPolyphaseTable(cutoff = 1.0)
+
+        private fun buildPolyphaseTable(cutoff: Double): Array<FloatArray> {
+            return Array(TABLE_PHASES + 1) { p ->
+                val frac = p.toDouble() / TABLE_PHASES.toDouble()
+                val raw = DoubleArray(TABLE_TAPS)
+                var sum = 0.0
+                for (t in 0 until TABLE_TAPS) {
+                    val x = (t - TABLE_HALF_TAPS + 1) - frac
+                    val w = windowedSinc(x * cutoff, TABLE_HALF_TAPS.toDouble())
+                    raw[t] = w
+                    sum += w
+                }
+                val inv = if (sum > 1e-9) 1.0 / sum else 1.0
+                FloatArray(TABLE_TAPS) { (raw[it] * inv).toFloat() }
+            }
+        }
+
         /**
-         * Anti-aliased windowed-sinc resampler (fast 8-tap Lanczos / Hamming-windowed sinc when
-         * downsampling so high frequencies don't fold back into the 11 kHz mel bins).
+         * Fast anti-aliased polyphase FIR resampler (zero trig calls per sample). Uses a dedicated
+         * 17-tap FIR path for exact 2:1 decimation (44.1kHz -> 22.05kHz).
          */
         fun resample(input: FloatArray, srcRate: Int, dstRate: Int): FloatArray {
             if (input.isEmpty() || srcRate <= 0 || dstRate <= 0 || srcRate == dstRate) return input
+            if (srcRate == dstRate * 2) {
+                return decimate2x(input)
+            }
             val ratio = dstRate.toDouble() / srcRate.toDouble()
             val outLen = max(1, (input.size * ratio).toInt())
             val out = FloatArray(outLen)
-            val cutoff = min(1.0, ratio)
-            val halfTaps = if (ratio < 0.99) 8 else 4
             val invRatio = srcRate.toDouble() / dstRate.toDouble()
+            val table = if (ratio <= 0.72) POLYPHASE_DOWN_TABLE else POLYPHASE_UNITY_TABLE
+            val n = input.size
 
             for (i in 0 until outLen) {
                 val center = i * invRatio
                 val cInt = floor(center).toInt()
-                val jStart = max(0, cInt - halfTaps + 1)
-                val jEnd = min(input.lastIndex, cInt + halfTaps)
-                var sum = 0.0
-                var wSum = 0.0
-                for (j in jStart..jEnd) {
-                    val x = center - j
-                    val w = windowedSinc(x * cutoff, halfTaps.toDouble())
-                    sum += input[j] * w
-                    wSum += w
+                val frac = center - cInt
+                val pScaled = frac * TABLE_PHASES
+                val pIdx = pScaled.toInt().coerceIn(0, TABLE_PHASES - 1)
+                val wRow = table[pIdx]
+                val base = cInt - TABLE_HALF_TAPS + 1
+                var sum = 0f
+                if (base >= 0 && base + TABLE_TAPS <= n) {
+                    for (t in 0 until TABLE_TAPS) {
+                        sum += input[base + t] * wRow[t]
+                    }
+                } else {
+                    for (t in 0 until TABLE_TAPS) {
+                        val sIdx = base + t
+                        if (sIdx in 0 until n) sum += input[sIdx] * wRow[t]
+                    }
                 }
-                out[i] = if (wSum > 1e-9) (sum / wSum).toFloat() else 0f
+                out[i] = sum
+            }
+            return out
+        }
+
+        /** Fast exact 2:1 lowpass decimation (e.g. 44.1 kHz -> 22.05 kHz). */
+        fun decimate2x(input: FloatArray): FloatArray {
+            val n = input.size
+            val outLen = max(1, n / 2)
+            val out = FloatArray(outLen)
+            val k = DECIMATE_2X_KERNEL
+            val half = k.size / 2
+            val safeStart = half
+            val safeEnd = (n - half - 1) / 2
+            for (i in 0 until outLen) {
+                val c = i * 2
+                var sum = 0f
+                if (c >= safeStart && i <= safeEnd) {
+                    val base = c - half
+                    for (t in k.indices) {
+                        sum += input[base + t] * k[t]
+                    }
+                } else {
+                    var wSum = 0f
+                    for (t in k.indices) {
+                        val sIdx = c + t - half
+                        if (sIdx in 0 until n) {
+                            sum += input[sIdx] * k[t]
+                            wSum += k[t]
+                        }
+                    }
+                    if (wSum > 1e-6f) sum /= wSum
+                }
+                out[i] = sum
             }
             return out
         }
