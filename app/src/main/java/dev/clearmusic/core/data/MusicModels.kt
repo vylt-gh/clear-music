@@ -6,12 +6,78 @@ enum class AppTheme {
     LIGHT,
 }
 
-enum class TrackSortOrder {
-    TITLE,
-    ARTIST,
-    ALBUM,
-    DATE_ADDED,
-    DURATION,
+enum class FolderFilterMode {
+    BLACKLIST,
+    WHITELIST,
+}
+
+enum class SortDirection {
+    ASCENDING,
+    DESCENDING,
+}
+
+enum class TrackSortOrder(val defaultDirection: SortDirection) {
+    TITLE(SortDirection.ASCENDING),
+    ARTIST(SortDirection.ASCENDING),
+    ALBUM(SortDirection.ASCENDING),
+    DATE_ADDED(SortDirection.DESCENDING),
+    DURATION(SortDirection.DESCENDING),
+    YEAR(SortDirection.DESCENDING),
+    TRACK_NUMBER(SortDirection.ASCENDING),
+    FOLDER(SortDirection.ASCENDING),
+    FILE_TYPE(SortDirection.ASCENDING),
+}
+
+enum class AlbumSortOrder(val defaultDirection: SortDirection) {
+    NAME(SortDirection.ASCENDING),
+    ARTIST(SortDirection.ASCENDING),
+    YEAR(SortDirection.DESCENDING),
+    TRACK_COUNT(SortDirection.DESCENDING),
+    DURATION(SortDirection.DESCENDING),
+    DATE_ADDED(SortDirection.DESCENDING),
+}
+
+enum class ArtistSortOrder(val defaultDirection: SortDirection) {
+    NAME(SortDirection.ASCENDING),
+    ALBUM_COUNT(SortDirection.DESCENDING),
+    TRACK_COUNT(SortDirection.DESCENDING),
+    DURATION(SortDirection.DESCENDING),
+    DATE_ADDED(SortDirection.DESCENDING),
+}
+
+enum class LyricsSource(
+    val displayName: String,
+    val formatHint: String,
+    val isOnline: Boolean,
+) {
+    LOCAL("Local files", ".ttml / .lrc", isOnline = false),
+    EMBEDDED("Embedded tags", "FLAC / Opus / ID3", isOnline = false),
+    BINIMUM("Binimum / lrc.red", "Word-synced TTML", isOnline = true),
+    UNISON("Unison", "Word-synced TTML / LRC", isOnline = true),
+    LRCLIB("LRCLIB", "Synced LRC", isOnline = true),
+    KUGOU("KuGou", "Synced LRC", isOnline = true),
+    NETEASE("NetEase", "Synced LRC", isOnline = true),
+    LYRICS_OVH("lyrics.ovh", "Plain text", isOnline = true);
+
+    companion object {
+        val DEFAULT_ORDER: List<LyricsSource> = listOf(
+            LOCAL,
+            EMBEDDED,
+            BINIMUM,
+            UNISON,
+            LRCLIB,
+            KUGOU,
+            NETEASE,
+            LYRICS_OVH,
+        )
+
+        fun normalizeOrder(raw: List<LyricsSource>): List<LyricsSource> {
+            val out = LinkedHashSet<LyricsSource>(DEFAULT_ORDER.size)
+            out.addAll(raw)
+            out.addAll(DEFAULT_ORDER)
+            return out.toList()
+        }
+    }
 }
 
 enum class RepeatMode {
@@ -28,10 +94,17 @@ data class MusicSettings(
     val livingBackgroundEnabled: Boolean = true,
     val skipShortClips: Boolean = true,
     val minTrackDurationMs: Long = 30_000L,
+    val folderFilterMode: FolderFilterMode = FolderFilterMode.BLACKLIST,
     val excludedFolders: Set<String> = emptySet(),
     val includedFolders: Set<String> = emptySet(),
     val lrclibEnabled: Boolean = false,
+    val lyricsSourceOrder: List<LyricsSource> = LyricsSource.DEFAULT_ORDER,
     val sortOrder: TrackSortOrder = TrackSortOrder.TITLE,
+    val trackSortDirection: SortDirection = SortDirection.ASCENDING,
+    val albumSortOrder: AlbumSortOrder = AlbumSortOrder.NAME,
+    val albumSortDirection: SortDirection = SortDirection.ASCENDING,
+    val artistSortOrder: ArtistSortOrder = ArtistSortOrder.NAME,
+    val artistSortDirection: SortDirection = SortDirection.ASCENDING,
 )
 
 data class Track(
@@ -59,6 +132,14 @@ data class Track(
     /** Primary artist for LRCLIB lookups. */
     val primaryArtist: String
         get() = artists.firstOrNull().orEmpty().ifBlank { artist }
+
+    /** Short uppercase file format label (e.g. FLAC, OPUS, MP3). */
+    val formatLabel: String
+        get() {
+            val ext = filePath.substringAfterLast('.', "").substringBefore('?').uppercase()
+            if (ext.isNotBlank() && ext.length <= 5 && ext.all { it.isLetterOrDigit() }) return ext
+            return mimeType.substringAfter('/', mimeType).removePrefix("x-").uppercase().take(5)
+        }
 }
 
 data class Album(
@@ -69,6 +150,8 @@ data class Album(
     val year: Int,
     val trackCount: Int,
     val representativeTrackUri: String = "",
+    val totalDurationMs: Long = 0L,
+    val latestDateAddedSec: Long = 0L,
 )
 
 data class Artist(
@@ -77,12 +160,15 @@ data class Artist(
     val trackCount: Int,
     val representativeArtUri: String,
     val representativeTrackUri: String = "",
+    val totalDurationMs: Long = 0L,
+    val latestDateAddedSec: Long = 0L,
 )
 
 data class MusicFolder(
     val path: String,
     val displayName: String,
     val trackCount: Int,
+    val subfolderCount: Int = 0,
 )
 
 data class SearchResults(

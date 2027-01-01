@@ -75,15 +75,25 @@ class LocalMediaStoreRepo(
                     FilterKey(
                         skipShort = it.skipShortClips,
                         minDurationMs = it.minTrackDurationMs,
+                        folderMode = it.folderFilterMode,
                         included = it.includedFolders,
                         excluded = it.excludedFolders,
-                        sort = it.sortOrder,
+                        trackSort = it.sortOrder,
+                        trackDir = it.trackSortDirection,
+                        albumSort = it.albumSortOrder,
+                        albumDir = it.albumSortDirection,
+                        artistSort = it.artistSortOrder,
+                        artistDir = it.artistSortDirection,
                     )
                 }
                 .distinctUntilChanged()
             combine(rawTracks, filterFlow) { source, filter -> source to filter }
                 .collect { (source, filter) ->
-                    _folders.value = LibraryFilter.buildFolders(source)
+                    val activeFolders = when (filter.folderMode) {
+                        FolderFilterMode.BLACKLIST -> filter.excluded
+                        FolderFilterMode.WHITELIST -> filter.included
+                    }
+                    _folders.value = LibraryFilter.summarizeFolders(activeFolders, source)
                     recomputeDerived(source, filter)
                 }
         }
@@ -121,11 +131,11 @@ class LocalMediaStoreRepo(
             minDurationMs = filter.minDurationMs,
             includedFolders = filter.included,
             excludedFolders = filter.excluded,
+            folderFilterMode = filter.folderMode,
         )
-        val sorted = LibraryFilter.sortTracks(filtered, filter.sort)
-        _tracks.value = sorted
-        _albums.value = LibraryFilter.buildAlbums(filtered)
-        _artists.value = LibraryFilter.buildArtists(filtered)
+        _tracks.value = LibraryFilter.sortTracks(filtered, filter.trackSort, filter.trackDir)
+        _albums.value = LibraryFilter.buildAlbums(filtered, filter.albumSort, filter.albumDir)
+        _artists.value = LibraryFilter.buildArtists(filtered, filter.artistSort, filter.artistDir)
     }
 
     override fun tracksForAlbum(albumId: Long): List<Track> =
@@ -326,8 +336,14 @@ class LocalMediaStoreRepo(
     private data class FilterKey(
         val skipShort: Boolean,
         val minDurationMs: Long,
+        val folderMode: FolderFilterMode,
         val included: Set<String>,
         val excluded: Set<String>,
-        val sort: TrackSortOrder,
+        val trackSort: TrackSortOrder,
+        val trackDir: SortDirection,
+        val albumSort: AlbumSortOrder,
+        val albumDir: SortDirection,
+        val artistSort: ArtistSortOrder,
+        val artistDir: SortDirection,
     )
 }

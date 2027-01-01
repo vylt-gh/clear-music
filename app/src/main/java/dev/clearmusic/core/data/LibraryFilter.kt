@@ -3,7 +3,7 @@ package dev.clearmusic.core.data
 import java.util.Locale
 
 /**
- * Pure Kotlin library filtering, sorting, grouping, and instant search logic.
+ * Pure Kotlin library filtering, sorting, grouping, recursive folder matching, and instant search logic.
  */
 object LibraryFilter {
 
@@ -13,41 +13,178 @@ object LibraryFilter {
         minDurationMs: Long = 30_000L,
         includedFolders: Set<String> = emptySet(),
         excludedFolders: Set<String> = emptySet(),
+        folderFilterMode: FolderFilterMode = FolderFilterMode.BLACKLIST,
     ): List<Track> {
-        val normIncluded = if (includedFolders.isEmpty()) emptySet() else includedFolders.mapTo(HashSet()) { normalizeFolder(it) }
-        val normExcluded = if (excludedFolders.isEmpty()) emptySet() else excludedFolders.mapTo(HashSet()) { normalizeFolder(it) }
+        val normIncluded = if (includedFolders.isEmpty()) emptySet() else includedFolders.mapNotNull { normalizeFolder(it).ifEmpty { null } }.toSet()
+        val normExcluded = if (excludedFolders.isEmpty()) emptySet() else excludedFolders.mapNotNull { normalizeFolder(it).ifEmpty { null } }.toSet()
         return tracks.filter { track ->
             if (skipShortClips && track.durationMs in 1L until minDurationMs) {
                 return@filter false
             }
             val folder = normalizeFolder(track.folderPath)
-            if (normIncluded.isNotEmpty() && folder !in normIncluded) {
-                return@filter false
-            }
-            if (folder in normExcluded) {
-                return@filter false
+            when (folderFilterMode) {
+                FolderFilterMode.WHITELIST -> {
+                    if (normIncluded.isNotEmpty() && normIncluded.none { isFolderOrSubfolder(folder, it) }) {
+                        return@filter false
+                    }
+                }
+                FolderFilterMode.BLACKLIST -> {
+                    if (normExcluded.any { isFolderOrSubfolder(folder, it) }) {
+                        return@filter false
+                    }
+                }
             }
             true
         }
     }
 
-    fun sortTracks(tracks: List<Track>, sortOrder: TrackSortOrder): List<Track> {
-        return when (sortOrder) {
-            TrackSortOrder.TITLE -> tracks.sortedBy { sortKey(it.title) }
-            TrackSortOrder.ARTIST -> tracks.sortedWith(
-                compareBy<Track> { sortKey(it.artist) }
-                    .thenBy { sortKey(it.album) }
-                    .thenBy { it.trackNumber }
-                    .thenBy { sortKey(it.title) },
+    /** Returns true when [folderPath] equals [rootPath] or is nested inside any subfolder of [rootPath]. */
+    fun isFolderOrSubfolder(folderPath: String, rootPath: String): Boolean {
+        val folder = normalizeFolder(folderPath)
+        val root = normalizeFolder(rootPath)
+        if (root.isEmpty() || folder.isEmpty()) return false
+        return folder == root || folder.startsWith("$root/")
+    }
+
+    /**
+     * Builds display summaries for user-selected folders ONLY, counting tracks and distinct nested
+     * subfolders inside each root without exposing subfolder rows.
+     */
+    fun summarizeFolders(selectedPaths: Set<String>, rawTracks: List<Track>): List<MusicFolder> {
+        if (selectedPaths.isEmpty()) return emptyList()
+        val normalizedRoots = selectedPaths
+            .mapNotNull { normalizeFolder(it).ifEmpty { null } }
+            .distinct()
+        return normalizedRoots.map { root ->
+            var trackCount = 0
+            val nestedFolders = HashSet<String>()
+            for (track in rawTracks) {
+                val trackFolder = normalizeFolder(track.folderPath)
+                if (trackFolder == root) {
+                    trackCount++
+                } else if (trackFolder.startsWith("$root/")) {
+                    trackCount++
+                    nestedFolders.add(trackFolder)
+                }
+            }
+            val display = when {
+                root == "/storage/emulated/0" || root.matches(Regex("^/storage/emulated/\\d+$")) -> "Internal storage"
+                else -> root.substringAfterLast('/').ifBlank { root }
+            }
+            MusicFolder(
+                path = root,
+                displayName = display,
+                trackCount = trackCount,
+                subfolderCount = nestedFolders.size,
             )
-            TrackSortOrder.ALBUM -> tracks.sortedWith(
-                compareBy<Track> { sortKey(it.album) }
-                    .thenBy { it.trackNumber }
-                    .thenBy { sortKey(it.title) },
-            )
-            TrackSortOrder.DATE_ADDED -> tracks.sortedByDescending { it.dateAddedSec }
-            TrackSortOrder.DURATION -> tracks.sortedByDescending { it.durationMs }
+        }.sortedBy { sortKey(it.displayName) }
+    }
+
+    fun sortTracks(
+        tracks: List<Track>,
+        sortOrder: TrackSortOrder,
+        direction: SortDirection = sortOrder.defaultDirection,
+    ): List<Track> {
+        val base: Comparator<Track> = when (sortOrder) {
+            TrackSortOrder.TITLE -> compareBy<Track> { sortKey(it.title) }
+                .thenBy { sortKey(it.artist) }
+            TrackSortOrder.ARTIST -> compareBy<Track> { sortKey(it.artist) }
+                .thenBy { sortKey(it.album) }
+                .thenBy { if (it.trackNumber > 0) it.trackNumber else Int.MAX_VALUE }
+                .thenBy { sortKey(it.title) }
+            TrackSortOrder.ALBUM -> compareBy<Track> { sortKey(it.album) }
+                .thenBy { if (it.trackNumber > 0) it.trackNumber else Int.MAX_VALUE }
+                .thenBy { sortKey(it.title) }
+            TrackSortOrder.DATE_ADDED -> compareBy<Track> { it.dateAddedSec }
+                .thenBy { sortKey(it.title) }
+            TrackSortOrder.DURATION -> compareBy<Track> { it.durationMs }
+                .thenBy { sortKey(it.title) }
+            TrackSortOrder.YEAR -> Comparator { a, b ->
+                val aKnown = a.year > 0
+                val bKnown = b.year > 0
+                when {
+                    aKnown && !bKnown -> if (direction == SortDirection.ASCENDING) -1 else 1
+                    !aKnown && bKnown -> if (direction == SortDirection.ASCENDING) 1 else -1
+                    else -> {
+                        val yc = a.year.compareTo(b.year)
+                        if (yc != 0) yc else sortKey(a.title).compareTo(sortKey(b.title))
+                    }
+                }
+            }
+            TrackSortOrder.TRACK_NUMBER -> Comparator { a, b ->
+                val aNum = if (a.trackNumber > 0) a.trackNumber else Int.MAX_VALUE
+                val bNum = if (b.trackNumber > 0) b.trackNumber else Int.MAX_VALUE
+                when {
+                    a.trackNumber > 0 && b.trackNumber <= 0 -> if (direction == SortDirection.ASCENDING) -1 else 1
+                    a.trackNumber <= 0 && b.trackNumber > 0 -> if (direction == SortDirection.ASCENDING) 1 else -1
+                    else -> {
+                        val nc = aNum.compareTo(bNum)
+                        if (nc != 0) nc else sortKey(a.album).compareTo(sortKey(b.album))
+                            .takeIf { it != 0 } ?: sortKey(a.title).compareTo(sortKey(b.title))
+                    }
+                }
+            }
+            TrackSortOrder.FOLDER -> compareBy<Track> { sortKey(it.folderPath.substringAfterLast('/')) }
+                .thenBy { sortKey(it.folderPath) }
+                .thenBy { sortKey(it.title) }
+            TrackSortOrder.FILE_TYPE -> compareBy<Track> { it.formatLabel.lowercase(Locale.US) }
+                .thenBy { sortKey(it.title) }
         }
+        val finalComparator = if (direction == SortDirection.DESCENDING) base.reversed() else base
+        return tracks.sortedWith(finalComparator)
+    }
+
+    fun sortAlbums(
+        albums: List<Album>,
+        sortOrder: AlbumSortOrder,
+        direction: SortDirection = sortOrder.defaultDirection,
+    ): List<Album> {
+        val base: Comparator<Album> = when (sortOrder) {
+            AlbumSortOrder.NAME -> compareBy<Album> { sortKey(it.name) }
+                .thenBy { sortKey(it.artist) }
+            AlbumSortOrder.ARTIST -> compareBy<Album> { sortKey(it.artist) }
+                .thenBy { sortKey(it.name) }
+            AlbumSortOrder.YEAR -> Comparator { a, b ->
+                val aKnown = a.year > 0
+                val bKnown = b.year > 0
+                when {
+                    aKnown && !bKnown -> if (direction == SortDirection.ASCENDING) -1 else 1
+                    !aKnown && bKnown -> if (direction == SortDirection.ASCENDING) 1 else -1
+                    else -> {
+                        val yc = a.year.compareTo(b.year)
+                        if (yc != 0) yc else sortKey(a.name).compareTo(sortKey(b.name))
+                    }
+                }
+            }
+            AlbumSortOrder.TRACK_COUNT -> compareBy<Album> { it.trackCount }
+                .thenBy { sortKey(it.name) }
+            AlbumSortOrder.DURATION -> compareBy<Album> { it.totalDurationMs }
+                .thenBy { sortKey(it.name) }
+            AlbumSortOrder.DATE_ADDED -> compareBy<Album> { it.latestDateAddedSec }
+                .thenBy { sortKey(it.name) }
+        }
+        val finalComparator = if (direction == SortDirection.DESCENDING) base.reversed() else base
+        return albums.sortedWith(finalComparator)
+    }
+
+    fun sortArtists(
+        artists: List<Artist>,
+        sortOrder: ArtistSortOrder,
+        direction: SortDirection = sortOrder.defaultDirection,
+    ): List<Artist> {
+        val base: Comparator<Artist> = when (sortOrder) {
+            ArtistSortOrder.NAME -> compareBy { sortKey(it.name) }
+            ArtistSortOrder.ALBUM_COUNT -> compareBy<Artist> { it.albumCount }
+                .thenBy { sortKey(it.name) }
+            ArtistSortOrder.TRACK_COUNT -> compareBy<Artist> { it.trackCount }
+                .thenBy { sortKey(it.name) }
+            ArtistSortOrder.DURATION -> compareBy<Artist> { it.totalDurationMs }
+                .thenBy { sortKey(it.name) }
+            ArtistSortOrder.DATE_ADDED -> compareBy<Artist> { it.latestDateAddedSec }
+                .thenBy { sortKey(it.name) }
+        }
+        val finalComparator = if (direction == SortDirection.DESCENDING) base.reversed() else base
+        return artists.sortedWith(finalComparator)
     }
 
     fun splitArtists(raw: String): List<String> {
@@ -70,8 +207,12 @@ object LibraryFilter {
     fun trackHasArtist(track: Track, artistName: String): Boolean =
         splitArtists(track.artist).any { it.equals(artistName, ignoreCase = true) }
 
-    fun buildAlbums(tracks: List<Track>): List<Album> {
-        return tracks
+    fun buildAlbums(
+        tracks: List<Track>,
+        sortOrder: AlbumSortOrder = AlbumSortOrder.NAME,
+        sortDirection: SortDirection = sortOrder.defaultDirection,
+    ): List<Album> {
+        val albums = tracks
             .groupBy { it.albumId }
             .map { (albumId, group) ->
                 val first = group.first()
@@ -84,12 +225,18 @@ object LibraryFilter {
                     year = group.maxOfOrNull { it.year } ?: 0,
                     trackCount = group.size,
                     representativeTrackUri = artTrack.contentUri,
+                    totalDurationMs = group.sumOf { it.durationMs.coerceAtLeast(0L) },
+                    latestDateAddedSec = group.maxOfOrNull { it.dateAddedSec } ?: 0L,
                 )
             }
-            .sortedBy { sortKey(it.name) }
+        return sortAlbums(albums, sortOrder, sortDirection)
     }
 
-    fun buildArtists(tracks: List<Track>): List<Artist> {
+    fun buildArtists(
+        tracks: List<Track>,
+        sortOrder: ArtistSortOrder = ArtistSortOrder.NAME,
+        sortDirection: SortDirection = sortOrder.defaultDirection,
+    ): List<Artist> {
         val grouped = LinkedHashMap<String, MutableList<Track>>()
         val canonicalNames = HashMap<String, String>()
         for (track in tracks) {
@@ -99,7 +246,7 @@ object LibraryFilter {
                 grouped.getOrPut(key) { ArrayList() }.add(track)
             }
         }
-        return grouped.map { (key, group) ->
+        val artists = grouped.map { (key, group) ->
             val name = canonicalNames[key] ?: key
             val albumCount = group.map { it.albumId }.distinct().size
             val artTrack = group.firstOrNull { it.albumArtUri.isNotBlank() } ?: group.firstOrNull()
@@ -109,8 +256,11 @@ object LibraryFilter {
                 trackCount = group.size,
                 representativeArtUri = artTrack?.albumArtUri.orEmpty(),
                 representativeTrackUri = artTrack?.contentUri.orEmpty(),
+                totalDurationMs = group.sumOf { it.durationMs.coerceAtLeast(0L) },
+                latestDateAddedSec = group.maxOfOrNull { it.dateAddedSec } ?: 0L,
             )
-        }.sortedBy { sortKey(it.name) }
+        }
+        return sortArtists(artists, sortOrder, sortDirection)
     }
 
     fun buildFolders(rawTracks: List<Track>): List<MusicFolder> {

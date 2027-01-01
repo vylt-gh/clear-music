@@ -48,7 +48,34 @@ class SettingsStore(context: Context) {
 
     private fun load(): MusicSettings {
         val themeName = prefs.getString(KEY_APP_THEME, AppTheme.SYSTEM.name)
+        val included = prefs.getStringSet(KEY_INCLUDED_FOLDERS, emptySet())?.toSet().orEmpty()
+        val excluded = prefs.getStringSet(KEY_EXCLUDED_FOLDERS, emptySet())?.toSet().orEmpty()
+        val savedModeName = prefs.getString(KEY_FOLDER_FILTER_MODE, null)
+        val folderMode = FolderFilterMode.entries.firstOrNull { it.name == savedModeName }
+            ?: if (included.isNotEmpty() && excluded.isEmpty()) FolderFilterMode.WHITELIST else FolderFilterMode.BLACKLIST
+
         val sortName = prefs.getString(KEY_SORT_ORDER, TrackSortOrder.TITLE.name)
+        val trackSort = TrackSortOrder.entries.firstOrNull { it.name == sortName } ?: TrackSortOrder.TITLE
+        val trackDirName = prefs.getString(KEY_TRACK_SORT_DIR, trackSort.defaultDirection.name)
+        val trackDir = SortDirection.entries.firstOrNull { it.name == trackDirName } ?: trackSort.defaultDirection
+
+        val albumSortName = prefs.getString(KEY_ALBUM_SORT_ORDER, AlbumSortOrder.NAME.name)
+        val albumSort = AlbumSortOrder.entries.firstOrNull { it.name == albumSortName } ?: AlbumSortOrder.NAME
+        val albumDirName = prefs.getString(KEY_ALBUM_SORT_DIR, albumSort.defaultDirection.name)
+        val albumDir = SortDirection.entries.firstOrNull { it.name == albumDirName } ?: albumSort.defaultDirection
+
+        val artistSortName = prefs.getString(KEY_ARTIST_SORT_ORDER, ArtistSortOrder.NAME.name)
+        val artistSort = ArtistSortOrder.entries.firstOrNull { it.name == artistSortName } ?: ArtistSortOrder.NAME
+        val artistDirName = prefs.getString(KEY_ARTIST_SORT_DIR, artistSort.defaultDirection.name)
+        val artistDir = SortDirection.entries.firstOrNull { it.name == artistDirName } ?: artistSort.defaultDirection
+
+        val rawOrder = prefs.getString(KEY_LYRICS_SOURCE_ORDER, null)
+        val parsedOrder = rawOrder
+            ?.split(',')
+            ?.mapNotNull { token -> LyricsSource.entries.firstOrNull { it.name == token.trim() } }
+            .orEmpty()
+        val sourceOrder = LyricsSource.normalizeOrder(parsedOrder)
+
         return MusicSettings(
             onboardingCompleted = prefs.getBoolean(KEY_ONBOARDING_DONE, false),
             appTheme = AppTheme.entries.firstOrNull { it.name == themeName } ?: AppTheme.SYSTEM,
@@ -57,10 +84,17 @@ class SettingsStore(context: Context) {
             livingBackgroundEnabled = prefs.getBoolean(KEY_LIVING_BG, true),
             skipShortClips = prefs.getBoolean(KEY_SKIP_SHORT, true),
             minTrackDurationMs = prefs.getLong(KEY_MIN_DURATION, 30_000L).coerceAtLeast(0L),
-            excludedFolders = prefs.getStringSet(KEY_EXCLUDED_FOLDERS, emptySet())?.toSet().orEmpty(),
-            includedFolders = prefs.getStringSet(KEY_INCLUDED_FOLDERS, emptySet())?.toSet().orEmpty(),
+            folderFilterMode = folderMode,
+            excludedFolders = excluded,
+            includedFolders = included,
             lrclibEnabled = prefs.getBoolean(KEY_LRCLIB_ENABLED, false),
-            sortOrder = TrackSortOrder.entries.firstOrNull { it.name == sortName } ?: TrackSortOrder.TITLE,
+            lyricsSourceOrder = sourceOrder,
+            sortOrder = trackSort,
+            trackSortDirection = trackDir,
+            albumSortOrder = albumSort,
+            albumSortDirection = albumDir,
+            artistSortOrder = artistSort,
+            artistSortDirection = artistDir,
         )
     }
 
@@ -73,10 +107,20 @@ class SettingsStore(context: Context) {
                 .putBoolean(KEY_LIVING_BG, s.livingBackgroundEnabled)
                 .putBoolean(KEY_SKIP_SHORT, s.skipShortClips)
                 .putLong(KEY_MIN_DURATION, s.minTrackDurationMs)
+                .putString(KEY_FOLDER_FILTER_MODE, s.folderFilterMode.name)
                 .putStringSet(KEY_EXCLUDED_FOLDERS, s.excludedFolders)
                 .putStringSet(KEY_INCLUDED_FOLDERS, s.includedFolders)
                 .putBoolean(KEY_LRCLIB_ENABLED, s.lrclibEnabled)
+                .putString(
+                    KEY_LYRICS_SOURCE_ORDER,
+                    LyricsSource.normalizeOrder(s.lyricsSourceOrder).joinToString(",") { it.name },
+                )
                 .putString(KEY_SORT_ORDER, s.sortOrder.name)
+                .putString(KEY_TRACK_SORT_DIR, s.trackSortDirection.name)
+                .putString(KEY_ALBUM_SORT_ORDER, s.albumSortOrder.name)
+                .putString(KEY_ALBUM_SORT_DIR, s.albumSortDirection.name)
+                .putString(KEY_ARTIST_SORT_ORDER, s.artistSortOrder.name)
+                .putString(KEY_ARTIST_SORT_DIR, s.artistSortDirection.name)
         }
     }
 
@@ -89,10 +133,17 @@ class SettingsStore(context: Context) {
         private const val KEY_LIVING_BG = "living_background_enabled"
         private const val KEY_SKIP_SHORT = "skip_short_clips"
         private const val KEY_MIN_DURATION = "min_track_duration_ms"
+        private const val KEY_FOLDER_FILTER_MODE = "folder_filter_mode"
         private const val KEY_EXCLUDED_FOLDERS = "excluded_folders"
         private const val KEY_INCLUDED_FOLDERS = "included_folders"
         private const val KEY_LRCLIB_ENABLED = "lrclib_enabled"
+        private const val KEY_LYRICS_SOURCE_ORDER = "lyrics_source_order"
         private const val KEY_SORT_ORDER = "sort_order"
+        private const val KEY_TRACK_SORT_DIR = "track_sort_direction"
+        private const val KEY_ALBUM_SORT_ORDER = "album_sort_order"
+        private const val KEY_ALBUM_SORT_DIR = "album_sort_direction"
+        private const val KEY_ARTIST_SORT_ORDER = "artist_sort_order"
+        private const val KEY_ARTIST_SORT_DIR = "artist_sort_direction"
         private const val KEY_BOOT_SEED_PRIMARY = "boot_seed_primary"
         private const val KEY_BOOT_SEED_ACCENT = "boot_seed_accent"
     }

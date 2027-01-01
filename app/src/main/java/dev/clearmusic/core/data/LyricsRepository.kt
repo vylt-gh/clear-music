@@ -41,47 +41,23 @@ class LyricsRepository(
     private val cacheDir = File(appContext.cacheDir, "lyrics")
 
     suspend fun loadLyrics(track: Track, forceOnline: Boolean = false): LyricsDoc? = withContext(Dispatchers.IO) {
-        // 1. Sidecar .ttml / .lrc file
-        readSidecarLyrics(track.filePath)?.let { raw ->
-            LyricsParser.parseAuto(raw, sourceName = "Local")?.let { return@withContext it }
-        }
-
-        // 2. Embedded lyrics (FLAC / Opus / MP3)
-        readEmbeddedLyrics(track)?.let { raw ->
-            LyricsParser.parseAuto(raw, sourceName = "Embedded")?.let { return@withContext it }
-        }
-
-        // 3. Cached online response (schema v2)
+        val settings = settingsStore.settings.value
+        val sourceOrder = LyricsSource.normalizeOrder(settings.lyricsSourceOrder)
+        val orderKey = sourceOrder.joinToString(",") { it.name }
         val cacheFile = cacheFileFor(track)
-        if (!forceOnline) {
-            val cached = readCachedEntry(cacheFile)
-            if (cached != null) {
-                return@withContext when {
-                    cached.notFound -> null
-                    cached.instrumental -> LyricsDoc(instrumental = true, sourceName = cached.sourceName)
-                    else -> cached.doc
-                }
-            }
-        }
 
-        // 4. Optional online multi-source lookup
-        if (!settingsStore.settings.value.lrclibEnabled) return@withContext null
-        fetchOnlineCascade(track, cacheFile)
-    }
-
-    suspend fun clearCache() = withContext(Dispatchers.IO) {
-        cacheDir.listFiles()?.forEach { it.delete() }
-    }
-
-    private suspend fun fetchOnlineCascade(track: Track, cacheFile: File): LyricsDoc? {
-        val artist = track.primaryArtist.takeIf { it.isNotBlank() && it != "Unknown Artist" } ?: return null
-        val title = track.title.takeIf { it.isNotBlank() } ?: return null
+        val cached = if (!forceOnline) readCachedEntry(cacheFile) else null
+        val cacheMatchesOrder = cached != null && cached.orderKey == orderKey
+        val artist = track.primaryArtist.takeIf { it.isNotBlank() && it != "Unknown Artist" }
+        val title = track.title.takeIf { it.isNotBlank() }
         val album = track.album.takeIf { it.isNotBlank() && it != "Unknown Album" }.orEmpty()
         val durationSec = (track.durationMs / 1000L).coerceAtLeast(0L)
+        val canQueryOnline = settings.lrclibEnabled && artist != null && title != null
 
-        var bestSynced: Pair<OnlineHit, LyricsDoc>? = null
         var bestPlain: Pair<OnlineHit, LyricsDoc>? = null
         var hadNetworkError = false
+        var queriedOnline = false
+        var cacheHitConsidered = false
 
         fun existingQualityRank(): Int {
             val existing = readCachedEntry(cacheFile) ?: return 0
@@ -96,103 +72,113 @@ class LyricsRepository(
         }
 
         fun writeIfNotDegraded(hit: OnlineHit, doc: LyricsDoc, qualityRank: Int) {
-            if (hadNetworkError && existingQualityRank() > qualityRank) return
-            writeCache(cacheFile, hit.sourceName, hit.format, hit.raw, instrumental = doc.instrumental, notFound = false)
+            val existing = readCachedEntry(cacheFile)
+            if (hadNetworkError && existing?.orderKey == orderKey && existingQualityRank() > qualityRank) return
+            writeCache(
+                cacheFile = cacheFile,
+                sourceName = hit.sourceName,
+                format = hit.format,
+                raw = hit.raw,
+                instrumental = doc.instrumental,
+                notFound = false,
+                orderKey = orderKey,
+                sourceId = hit.sourceId,
+            )
         }
 
-        fun consider(hit: OnlineHit, doc: LyricsDoc): Boolean {
-            if (doc.instrumental) {
-                writeCache(cacheFile, hit.sourceName, hit.format, "", instrumental = true, notFound = false)
-                return true
-            }
-            if (doc.synced && doc.hasWordSync()) {
-                writeCache(cacheFile, hit.sourceName, hit.format, hit.raw, instrumental = false, notFound = false)
-                return true
-            }
-            if (doc.synced && bestSynced == null) {
-                bestSynced = hit to doc
-            } else if (!doc.synced && bestPlain == null) {
-                bestPlain = hit to doc
-            }
-            return false
-        }
-
-        // 1. Binimum / lrc.red (Apple Music-style TTML)
-        currentCoroutineContext().ensureActive()
-        val binRes = fetchFromBinimum(artist, title, durationSec)
-        if (binRes.networkError) hadNetworkError = true
-        binRes.value?.let { (hit, doc) ->
-            if (consider(hit, doc)) return doc
-        }
-
-        // 2. Unison (BetterLyrics crowdsourced TTML / LRC)
-        currentCoroutineContext().ensureActive()
-        val unisonRes = fetchFromUnison(artist, title, durationSec)
-        if (unisonRes.networkError) hadNetworkError = true
-        unisonRes.value?.let { (hit, doc) ->
-            if (consider(hit, doc)) return doc
-        }
-
-        // 3. LRCLIB exact /get, then /search
-        currentCoroutineContext().ensureActive()
-        val lrcRes = fetchFromLrclib(artist, title, album, durationSec)
-        if (lrcRes.networkError) hadNetworkError = true
-        lrcRes.value?.let { (hit, doc) ->
-            if (consider(hit, doc)) return doc
-        }
-
-        // Return already-found synced lyrics before trying lower-priority LRC/plain fallbacks
-        bestSynced?.let { (hit, doc) ->
-            writeIfNotDegraded(hit, doc, qualityRank = 2)
-            return doc
-        }
-
-        // 4. KuGou synced LRC
-        currentCoroutineContext().ensureActive()
-        val kugouRes = fetchFromKugou(artist, title, track.durationMs)
-        if (kugouRes.networkError) hadNetworkError = true
-        kugouRes.value?.let { (hit, doc) ->
-            if (consider(hit, doc)) return doc
-        }
-        bestSynced?.let { (hit, doc) ->
-            writeIfNotDegraded(hit, doc, qualityRank = 2)
-            return doc
-        }
-
-        // 5. NetEase Cloud Music synced LRC
-        currentCoroutineContext().ensureActive()
-        val neRes = fetchFromNetease(artist, title, track.durationMs)
-        if (neRes.networkError) hadNetworkError = true
-        neRes.value?.let { (hit, doc) ->
-            if (consider(hit, doc)) return doc
-        }
-        bestSynced?.let { (hit, doc) ->
-            writeIfNotDegraded(hit, doc, qualityRank = 2)
-            return doc
-        }
-
-        // 6. Plain lyrics last resort (lyrics.ovh or earlier plain candidate)
-        if (bestPlain == null) {
+        for (source in sourceOrder) {
             currentCoroutineContext().ensureActive()
-            val ovhRes = fetchFromLyricsOvh(artist, title)
-            if (ovhRes.networkError) hadNetworkError = true
-            ovhRes.value?.let { (hit, doc) ->
-                if (consider(hit, doc)) return doc
+            when (source) {
+                LyricsSource.LOCAL -> {
+                    readSidecarLyrics(track.filePath)?.let { raw ->
+                        LyricsParser.parseAuto(raw, sourceName = "Local")?.let { return@withContext it }
+                    }
+                }
+                LyricsSource.EMBEDDED -> {
+                    readEmbeddedLyrics(track)?.let { raw ->
+                        LyricsParser.parseAuto(raw, sourceName = "Embedded")?.let { return@withContext it }
+                    }
+                }
+                else -> {
+                    if (cacheMatchesOrder) {
+                        if (cached.notFound) continue
+                        val matchesThisSlot = cached.sourceId == source.name ||
+                            (cached.sourceId.isBlank() && !cacheHitConsidered)
+                        if (matchesThisSlot) {
+                            cacheHitConsidered = true
+                            val doc = if (cached.instrumental) {
+                                LyricsDoc(instrumental = true, sourceName = cached.sourceName)
+                            } else {
+                                cached.doc
+                            }
+                            if (doc != null) return@withContext doc
+                        }
+                        continue
+                    }
+                    if (!canQueryOnline || artist == null || title == null) continue
+                    queriedOnline = true
+                    val res = when (source) {
+                        LyricsSource.BINIMUM -> fetchFromBinimum(artist, title, durationSec)
+                        LyricsSource.UNISON -> fetchFromUnison(artist, title, durationSec)
+                        LyricsSource.LRCLIB -> fetchFromLrclib(artist, title, album, durationSec)
+                        LyricsSource.KUGOU -> fetchFromKugou(artist, title, track.durationMs)
+                        LyricsSource.NETEASE -> fetchFromNetease(artist, title, track.durationMs)
+                        LyricsSource.LYRICS_OVH -> fetchFromLyricsOvh(artist, title)
+                        LyricsSource.LOCAL, LyricsSource.EMBEDDED -> continue
+                    }
+                    if (res.networkError) hadNetworkError = true
+                    val (hit, doc) = res.value ?: continue
+                    if (doc.instrumental) {
+                        writeCache(
+                            cacheFile = cacheFile,
+                            sourceName = hit.sourceName,
+                            format = hit.format,
+                            raw = "",
+                            instrumental = true,
+                            notFound = false,
+                            orderKey = orderKey,
+                            sourceId = hit.sourceId,
+                        )
+                        return@withContext doc
+                    }
+                    if (doc.synced) {
+                        val rank = if (doc.hasWordSync()) 3 else 2
+                        writeIfNotDegraded(hit, doc, qualityRank = rank)
+                        return@withContext doc
+                    }
+                    if (bestPlain == null) {
+                        bestPlain = hit to doc
+                    }
+                }
             }
         }
+
         bestPlain?.let { (hit, doc) ->
             writeIfNotDegraded(hit, doc, qualityRank = 1)
-            return doc
+            return@withContext doc
         }
 
         // Never negative-cache offline/transport errors and never clobber valid cached lyrics
-        if (!hadNetworkError) {
+        if (queriedOnline && !hadNetworkError) {
             val existing = readCachedEntry(cacheFile)
-            if (existing == null || existing.notFound) {
-                writeCache(cacheFile, "", "none", "", instrumental = false, notFound = true)
+            if (existing == null || existing.notFound || !cacheMatchesOrder) {
+                writeCache(
+                    cacheFile = cacheFile,
+                    sourceName = "",
+                    format = "none",
+                    raw = "",
+                    instrumental = false,
+                    notFound = true,
+                    orderKey = orderKey,
+                    sourceId = "",
+                )
             }
         }
-        return null
+        null
+    }
+
+    suspend fun clearCache() = withContext(Dispatchers.IO) {
+        cacheDir.listFiles()?.forEach { it.delete() }
     }
 
     private fun fetchFromBinimum(artist: String, title: String, durationSec: Long): ProviderResult<Pair<OnlineHit, LyricsDoc>> {
@@ -232,7 +218,7 @@ class LyricsRepository(
         val source = if (host == "lrc.red" || host.endsWith(".lrc.red")) "lrc.red" else "Binimum"
         val doc = LyricsParser.parseAuto(raw, sourceName = source) ?: return ProviderResult(null)
         val fmt = if (LyricsParser.looksLikeTtml(raw)) "ttml" else if (doc.synced) "lrc" else "plain"
-        return ProviderResult(OnlineHit(sourceName = source, format = fmt, raw = raw) to doc)
+        return ProviderResult(OnlineHit(sourceId = LyricsSource.BINIMUM.name, sourceName = source, format = fmt, raw = raw) to doc)
     }
 
     private fun fetchFromUnison(artist: String, title: String, durationSec: Long): ProviderResult<Pair<OnlineHit, LyricsDoc>> {
@@ -305,7 +291,7 @@ class LyricsRepository(
         } else {
             "plain"
         }
-        return OnlineHit(sourceName = "Unison", format = fmt, raw = raw) to doc
+        return OnlineHit(sourceId = LyricsSource.UNISON.name, sourceName = "Unison", format = fmt, raw = raw) to doc
     }
 
     private fun fetchFromLrclib(
@@ -373,7 +359,7 @@ class LyricsRepository(
     private fun parseLrclibObject(json: JSONObject): Pair<OnlineHit, LyricsDoc>? {
         val instrumental = json.optBoolean("instrumental", false)
         if (instrumental) {
-            return OnlineHit(sourceName = "LRCLIB", format = "instrumental", raw = "") to
+            return OnlineHit(sourceId = LyricsSource.LRCLIB.name, sourceName = "LRCLIB", format = "instrumental", raw = "") to
                 LyricsDoc(instrumental = true, sourceName = "LRCLIB")
         }
         val synced = json.optString("syncedLyrics", "").takeIf { it != "null" }.orEmpty().trim()
@@ -381,12 +367,12 @@ class LyricsRepository(
         return when {
             synced.isNotEmpty() -> {
                 LyricsParser.parseLrc(synced, sourceName = "LRCLIB")?.let {
-                    OnlineHit("LRCLIB", "lrc", synced) to it
+                    OnlineHit(LyricsSource.LRCLIB.name, "LRCLIB", "lrc", synced) to it
                 }
             }
             plain.isNotEmpty() -> {
                 LyricsParser.parsePlain(plain, sourceName = "LRCLIB")?.let {
-                    OnlineHit("LRCLIB", "plain", plain) to it
+                    OnlineHit(LyricsSource.LRCLIB.name, "LRCLIB", "plain", plain) to it
                 }
             }
             else -> null
@@ -433,7 +419,7 @@ class LyricsRepository(
             String(Base64.getDecoder().decode(contentB64.replace("\n", "").replace("\r", "")), Charsets.UTF_8)
         }.getOrNull() ?: return ProviderResult(null)
         val doc = LyricsParser.parseLrc(decoded, sourceName = "KuGou") ?: return ProviderResult(null)
-        return ProviderResult(OnlineHit("KuGou", "lrc", decoded) to doc)
+        return ProviderResult(OnlineHit(LyricsSource.KUGOU.name, "KuGou", "lrc", decoded) to doc)
     }
 
     private fun fetchFromNetease(artist: String, title: String, durationMs: Long): ProviderResult<Pair<OnlineHit, LyricsDoc>> {
@@ -472,7 +458,7 @@ class LyricsRepository(
             ?.takeIf { it.isNotBlank() && it != "null" }
             ?: return ProviderResult(null)
         val doc = LyricsParser.parseLrc(lrcText, sourceName = "NetEase") ?: return ProviderResult(null)
-        return ProviderResult(OnlineHit("NetEase", "lrc", lrcText) to doc)
+        return ProviderResult(OnlineHit(LyricsSource.NETEASE.name, "NetEase", "lrc", lrcText) to doc)
     }
 
     private fun fetchFromLyricsOvh(artist: String, title: String): ProviderResult<Pair<OnlineHit, LyricsDoc>> {
@@ -484,7 +470,7 @@ class LyricsRepository(
             ?.takeIf { it.isNotBlank() && it != "null" }
             ?: return ProviderResult(null)
         val doc = LyricsParser.parsePlain(plain, sourceName = "lyrics.ovh") ?: return ProviderResult(null)
-        return ProviderResult(OnlineHit("lyrics.ovh", "plain", plain) to doc)
+        return ProviderResult(OnlineHit(LyricsSource.LYRICS_OVH.name, "lyrics.ovh", "plain", plain) to doc)
     }
 
     private fun matchScore(
@@ -620,6 +606,7 @@ class LyricsRepository(
     }
 
     private data class OnlineHit(
+        val sourceId: String,
         val sourceName: String,
         val format: String,
         val raw: String,
@@ -628,8 +615,10 @@ class LyricsRepository(
     private data class CachedEntry(
         val doc: LyricsDoc? = null,
         val sourceName: String = "",
+        val sourceId: String = "",
         val instrumental: Boolean = false,
         val notFound: Boolean = false,
+        val orderKey: String = "",
     )
 
     private fun readCachedEntry(file: File): CachedEntry? {
@@ -646,16 +635,20 @@ class LyricsRepository(
             } else {
                 LyricsParser.parsePlain(plain, sourceName = "LRCLIB")
             }
-            return doc?.let { CachedEntry(doc = it, sourceName = "LRCLIB") }
+            return doc?.let {
+                CachedEntry(doc = it, sourceName = "LRCLIB", sourceId = LyricsSource.LRCLIB.name, orderKey = DEFAULT_ORDER_KEY)
+            }
         }
         val source = obj.optString("sourceName", "")
+        val sourceId = obj.optString("sourceId", "")
+        val orderKey = obj.optString("orderKey", DEFAULT_ORDER_KEY)
         if (obj.optBoolean("notFound", false)) {
             val savedAt = obj.optLong("savedAt", 0L)
             if (System.currentTimeMillis() - savedAt > NEGATIVE_CACHE_TTL_MS) return null
-            return CachedEntry(notFound = true)
+            return CachedEntry(notFound = true, orderKey = orderKey)
         }
         if (obj.optBoolean("instrumental", false)) {
-            return CachedEntry(instrumental = true, sourceName = source)
+            return CachedEntry(instrumental = true, sourceName = source, sourceId = sourceId, orderKey = orderKey)
         }
         val format = obj.optString("format", "")
         val raw = obj.optString("raw", "")
@@ -666,7 +659,7 @@ class LyricsRepository(
             "plain" -> LyricsParser.parsePlain(raw, sourceName = source)
             else -> LyricsParser.parseAuto(raw, sourceName = source)
         }
-        return doc?.let { CachedEntry(doc = it, sourceName = source) }
+        return doc?.let { CachedEntry(doc = it, sourceName = source, sourceId = sourceId, orderKey = orderKey) }
     }
 
     private fun writeCache(
@@ -676,14 +669,18 @@ class LyricsRepository(
         raw: String,
         instrumental: Boolean,
         notFound: Boolean,
+        orderKey: String,
+        sourceId: String,
     ) {
         val cachedObj = JSONObject()
             .put("v", CACHE_SCHEMA_VERSION)
             .put("sourceName", sourceName)
+            .put("sourceId", sourceId)
             .put("format", format)
             .put("raw", raw)
             .put("instrumental", instrumental)
             .put("notFound", notFound)
+            .put("orderKey", orderKey)
             .put("savedAt", System.currentTimeMillis())
         runCatching { AtomicJsonFile.write(cacheFile, cachedObj.toString()) }
     }
@@ -697,6 +694,7 @@ class LyricsRepository(
 
     companion object {
         private const val CACHE_SCHEMA_VERSION = 2
+        private val DEFAULT_ORDER_KEY = LyricsSource.DEFAULT_ORDER.joinToString(",") { it.name }
         private const val NEGATIVE_CACHE_TTL_MS = 2L * 24L * 60L * 60L * 1000L
         private const val MAX_RESPONSE_BYTES = 2 * 1024 * 1024
         private val NOISE_PAREN_REGEX = Regex("[\\(\\[][^)\\]]*\\b(feat|ft|with|explicit|clean|remaster|bonus)\\b[^)\\]]*[\\)\\]]")

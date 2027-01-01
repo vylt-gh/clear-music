@@ -23,11 +23,18 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.CalendarToday
+import androidx.compose.material.icons.rounded.FormatListNumbered
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.SortByAlpha
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -35,6 +42,11 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,15 +57,28 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.clearmusic.core.data.Album
 import dev.clearmusic.core.data.AlbumArtLoader
+import dev.clearmusic.core.data.AlbumSortOrder
+import dev.clearmusic.core.data.SortDirection
 import dev.clearmusic.core.data.Track
 import dev.clearmusic.feature.common.AlbumArtImage
 import dev.clearmusic.feature.common.BOTTOM_PILL_CLEARANCE
 import dev.clearmusic.feature.common.ClearIcons
+import dev.clearmusic.feature.common.ClearSortSheet
 import dev.clearmusic.feature.common.FloatingGradientHeader
+import dev.clearmusic.feature.common.SortOption
 import dev.clearmusic.feature.common.StatusBarGradientScrim
 import dev.clearmusic.feature.common.TrackRow
 import dev.clearmusic.feature.common.gradientHeaderTopPadding
 import dev.clearmusic.feature.common.topEdgeFade
+
+private val ALBUM_SORT_OPTIONS = listOf(
+    SortOption(AlbumSortOrder.NAME, "Name", Icons.Rounded.SortByAlpha, AlbumSortOrder.NAME.defaultDirection),
+    SortOption(AlbumSortOrder.ARTIST, "Artist", Icons.Rounded.Person, AlbumSortOrder.ARTIST.defaultDirection),
+    SortOption(AlbumSortOrder.YEAR, "Release year", Icons.Rounded.CalendarToday, AlbumSortOrder.YEAR.defaultDirection),
+    SortOption(AlbumSortOrder.TRACK_COUNT, "Track count", Icons.Rounded.FormatListNumbered, AlbumSortOrder.TRACK_COUNT.defaultDirection),
+    SortOption(AlbumSortOrder.DURATION, "Total duration", Icons.Rounded.Timer, AlbumSortOrder.DURATION.defaultDirection),
+    SortOption(AlbumSortOrder.DATE_ADDED, "Date added", Icons.Rounded.Schedule, AlbumSortOrder.DATE_ADDED.defaultDirection),
+)
 
 @Composable
 fun AlbumsScreen(
@@ -62,7 +87,10 @@ fun AlbumsScreen(
     selectedAlbumTracks: List<Track>,
     currentTrackId: Long?,
     isPlaying: Boolean,
+    sortOrder: AlbumSortOrder,
+    sortDirection: SortDirection,
     albumArtLoader: AlbumArtLoader,
+    onSortChange: (AlbumSortOrder, SortDirection) -> Unit,
     onSelectAlbum: (Album?) -> Unit,
     onPlayTracks: (List<Track>, Int, Boolean) -> Unit,
     onPlayNext: (Track) -> Unit,
@@ -83,6 +111,41 @@ fun AlbumsScreen(
         return
     }
 
+    var sortSheetOpen by remember { mutableStateOf(false) }
+    val gridState = rememberLazyGridState()
+    val sortKey = sortOrder to sortDirection
+    var prevSortKey by remember { mutableStateOf(sortKey) }
+    var pendingScrollToTop by remember { mutableStateOf(false) }
+    LaunchedEffect(sortKey) {
+        if (sortKey != prevSortKey) {
+            prevSortKey = sortKey
+            if (albums.size > 1) pendingScrollToTop = true
+        }
+    }
+    LaunchedEffect(pendingScrollToTop) {
+        if (pendingScrollToTop) {
+            kotlinx.coroutines.delay(500L)
+            pendingScrollToTop = false
+        }
+    }
+    LaunchedEffect(albums) {
+        if (pendingScrollToTop) {
+            pendingScrollToTop = false
+            gridState.scrollToItem(0)
+        }
+    }
+
+    if (sortSheetOpen) {
+        ClearSortSheet(
+            title = "Sort albums",
+            options = ALBUM_SORT_OPTIONS,
+            selected = sortOrder,
+            direction = sortDirection,
+            onDismiss = { sortSheetOpen = false },
+            onSelect = onSortChange,
+        )
+    }
+
     val topPad = gradientHeaderTopPadding(extra = 96.dp)
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -97,6 +160,7 @@ fun AlbumsScreen(
             }
         } else {
             LazyVerticalGrid(
+                state = gridState,
                 columns = GridCells.Fixed(2),
                 modifier = Modifier
                     .fillMaxSize()
@@ -151,12 +215,26 @@ fun AlbumsScreen(
             }
         }
 
+        val isDefaultSort = sortOrder == AlbumSortOrder.NAME && sortDirection == SortDirection.ASCENDING
         FloatingGradientHeader(
             title = "Albums",
             subtitle = when {
                 albums.size == 1 -> "1 album"
                 albums.isNotEmpty() -> "${albums.size} albums"
                 else -> null
+            },
+            actions = {
+                IconButton(onClick = { sortSheetOpen = true }) {
+                    Icon(
+                        imageVector = ClearIcons.Sort,
+                        contentDescription = "Sort",
+                        tint = if (isDefaultSort) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        },
+                    )
+                }
             },
             modifier = Modifier.align(Alignment.TopCenter),
         )

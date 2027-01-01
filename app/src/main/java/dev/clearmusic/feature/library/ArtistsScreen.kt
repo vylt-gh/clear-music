@@ -23,14 +23,25 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.FormatListNumbered
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.SortByAlpha
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,14 +53,27 @@ import androidx.compose.ui.unit.sp
 import dev.clearmusic.core.data.Album
 import dev.clearmusic.core.data.AlbumArtLoader
 import dev.clearmusic.core.data.Artist
+import dev.clearmusic.core.data.ArtistSortOrder
+import dev.clearmusic.core.data.SortDirection
 import dev.clearmusic.core.data.Track
 import dev.clearmusic.feature.common.AlbumArtImage
 import dev.clearmusic.feature.common.BOTTOM_PILL_CLEARANCE
+import dev.clearmusic.feature.common.ClearIcons
+import dev.clearmusic.feature.common.ClearSortSheet
 import dev.clearmusic.feature.common.FloatingGradientHeader
+import dev.clearmusic.feature.common.SortOption
 import dev.clearmusic.feature.common.StatusBarGradientScrim
 import dev.clearmusic.feature.common.TrackRow
 import dev.clearmusic.feature.common.gradientHeaderTopPadding
 import dev.clearmusic.feature.common.topEdgeFade
+
+private val ARTIST_SORT_OPTIONS = listOf(
+    SortOption(ArtistSortOrder.NAME, "Name", Icons.Rounded.SortByAlpha, ArtistSortOrder.NAME.defaultDirection),
+    SortOption(ArtistSortOrder.ALBUM_COUNT, "Album count", Icons.Rounded.Album, ArtistSortOrder.ALBUM_COUNT.defaultDirection),
+    SortOption(ArtistSortOrder.TRACK_COUNT, "Track count", Icons.Rounded.FormatListNumbered, ArtistSortOrder.TRACK_COUNT.defaultDirection),
+    SortOption(ArtistSortOrder.DURATION, "Total duration", Icons.Rounded.Timer, ArtistSortOrder.DURATION.defaultDirection),
+    SortOption(ArtistSortOrder.DATE_ADDED, "Recently added", Icons.Rounded.Schedule, ArtistSortOrder.DATE_ADDED.defaultDirection),
+)
 
 @Composable
 fun ArtistsScreen(
@@ -59,7 +83,10 @@ fun ArtistsScreen(
     selectedArtistTracks: List<Track>,
     currentTrackId: Long?,
     isPlaying: Boolean,
+    sortOrder: ArtistSortOrder,
+    sortDirection: SortDirection,
     albumArtLoader: AlbumArtLoader,
+    onSortChange: (ArtistSortOrder, SortDirection) -> Unit,
     onSelectArtist: (Artist?) -> Unit,
     onOpenAlbum: (Album) -> Unit,
     onPlayTracks: (List<Track>, Int, Boolean) -> Unit,
@@ -83,6 +110,41 @@ fun ArtistsScreen(
         return
     }
 
+    var sortSheetOpen by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    val sortKey = sortOrder to sortDirection
+    var prevSortKey by remember { mutableStateOf(sortKey) }
+    var pendingScrollToTop by remember { mutableStateOf(false) }
+    LaunchedEffect(sortKey) {
+        if (sortKey != prevSortKey) {
+            prevSortKey = sortKey
+            if (artists.size > 1) pendingScrollToTop = true
+        }
+    }
+    LaunchedEffect(pendingScrollToTop) {
+        if (pendingScrollToTop) {
+            kotlinx.coroutines.delay(500L)
+            pendingScrollToTop = false
+        }
+    }
+    LaunchedEffect(artists) {
+        if (pendingScrollToTop) {
+            pendingScrollToTop = false
+            listState.scrollToItem(0)
+        }
+    }
+
+    if (sortSheetOpen) {
+        ClearSortSheet(
+            title = "Sort artists",
+            options = ARTIST_SORT_OPTIONS,
+            selected = sortOrder,
+            direction = sortDirection,
+            onDismiss = { sortSheetOpen = false },
+            onSelect = onSortChange,
+        )
+    }
+
     val topPad = gradientHeaderTopPadding(extra = 96.dp)
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -97,6 +159,7 @@ fun ArtistsScreen(
             }
         } else {
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .fillMaxSize()
                     .topEdgeFade(headerBottom = topPad)
@@ -146,12 +209,26 @@ fun ArtistsScreen(
             }
         }
 
+        val isDefaultSort = sortOrder == ArtistSortOrder.NAME && sortDirection == SortDirection.ASCENDING
         FloatingGradientHeader(
             title = "Artists",
             subtitle = when {
                 artists.size == 1 -> "1 artist"
                 artists.isNotEmpty() -> "${artists.size} artists"
                 else -> null
+            },
+            actions = {
+                IconButton(onClick = { sortSheetOpen = true }) {
+                    Icon(
+                        imageVector = ClearIcons.Sort,
+                        contentDescription = "Sort",
+                        tint = if (isDefaultSort) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        },
+                    )
+                }
             },
             modifier = Modifier.align(Alignment.TopCenter),
         )

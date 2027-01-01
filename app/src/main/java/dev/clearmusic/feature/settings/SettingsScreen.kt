@@ -1,7 +1,14 @@
 package dev.clearmusic.feature.settings
 
 import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,15 +21,29 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Checkbox
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DragHandle
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FolderOff
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SegmentedButton
@@ -34,22 +55,39 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import dev.clearmusic.BuildConfig
 import dev.clearmusic.core.data.AppTheme
+import dev.clearmusic.core.data.FolderFilterMode
+import dev.clearmusic.core.data.FolderUriResolver
+import dev.clearmusic.core.data.LibraryFilter
+import dev.clearmusic.core.data.LyricsSource
 import dev.clearmusic.core.data.MusicFolder
 import dev.clearmusic.core.data.MusicSettings
 import dev.clearmusic.feature.common.BOTTOM_PILL_CLEARANCE
@@ -68,92 +106,76 @@ fun SettingsScreen(
     onClearLyricsCache: () -> Unit,
     onRerunOnboarding: () -> Unit,
 ) {
+    val context = LocalContext.current
     var showFolderPicker by rememberSaveable { mutableStateOf(false) }
+    var showLyricsPriority by rememberSaveable { mutableStateOf(false) }
+    var folderPickerError by rememberSaveable { mutableStateOf<String?>(null) }
 
-    if (showFolderPicker) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { showFolderPicker = false },
-            sheetState = sheetState,
-            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 8.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Folders", fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                    if (settings.excludedFolders.isNotEmpty()) {
-                        TextButton(onClick = { onUpdateSettings { it.copy(excludedFolders = emptySet()) } }) {
-                            Text("Include all")
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-                if (folders.isEmpty()) {
-                    Text(
-                        text = "No folders found.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 24.dp),
-                    )
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxWidth(),
-                        contentPadding = PaddingValues(bottom = 20.dp),
-                    ) {
-                        items(count = folders.size, key = { folders[it].path }) { i ->
-                            val folder = folders[i]
-                            val included = folder.path !in settings.excludedFolders
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .toggleable(
-                                        value = included,
-                                        role = Role.Checkbox,
-                                        onValueChange = { isNowIncluded ->
-                                            onUpdateSettings { cur ->
-                                                val nextExcluded = if (isNowIncluded) {
-                                                    cur.excludedFolders - folder.path
-                                                } else {
-                                                    cur.excludedFolders + folder.path
-                                                }
-                                                cur.copy(excludedFolders = nextExcluded)
-                                            }
-                                        },
-                                    )
-                                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Checkbox(checked = included, onCheckedChange = null)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = folder.displayName,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    val trackLabel = if (folder.trackCount == 1) "1 track" else "${folder.trackCount} tracks"
-                                    Text(
-                                        text = "$trackLabel · ${folder.path}",
-                                        fontSize = 12.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+    val documentTreeLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val resolved = FolderUriResolver.resolveTreeUri(context, uri)
+        if (resolved.isNullOrBlank()) {
+            folderPickerError = "That folder location isn't supported. Choose a folder from internal storage or SD card."
+            return@rememberLauncherForActivityResult
+        }
+        folderPickerError = null
+        val normalized = LibraryFilter.normalizeFolder(resolved)
+        onUpdateSettings { cur ->
+            when (cur.folderFilterMode) {
+                FolderFilterMode.BLACKLIST -> cur.copy(excludedFolders = cur.excludedFolders + normalized)
+                FolderFilterMode.WHITELIST -> cur.copy(includedFolders = cur.includedFolders + normalized)
             }
         }
+    }
+
+    if (showFolderPicker) {
+        FolderFilterSheet(
+            mode = settings.folderFilterMode,
+            folders = folders,
+            errorText = folderPickerError,
+            onModeChange = { nextMode ->
+                folderPickerError = null
+                onUpdateSettings { it.copy(folderFilterMode = nextMode) }
+            },
+            onAddFolder = {
+                folderPickerError = null
+                documentTreeLauncher.launch(null)
+            },
+            onRemoveFolder = { path ->
+                onUpdateSettings { cur ->
+                    when (cur.folderFilterMode) {
+                        FolderFilterMode.BLACKLIST -> cur.copy(excludedFolders = cur.excludedFolders - path)
+                        FolderFilterMode.WHITELIST -> cur.copy(includedFolders = cur.includedFolders - path)
+                    }
+                }
+            },
+            onClearAll = {
+                folderPickerError = null
+                onUpdateSettings { cur ->
+                    when (cur.folderFilterMode) {
+                        FolderFilterMode.BLACKLIST -> cur.copy(excludedFolders = emptySet())
+                        FolderFilterMode.WHITELIST -> cur.copy(includedFolders = emptySet())
+                    }
+                }
+            },
+            onDismiss = {
+                folderPickerError = null
+                showFolderPicker = false
+            },
+        )
+    }
+
+    if (showLyricsPriority) {
+        LyricsPrioritySheet(
+            currentOrder = settings.lyricsSourceOrder,
+            onlineEnabled = settings.lrclibEnabled,
+            onOrderChange = { nextOrder ->
+                onUpdateSettings { it.copy(lyricsSourceOrder = nextOrder) }
+            },
+            onDismiss = { showLyricsPriority = false },
+        )
     }
 
     val topPad = gradientHeaderTopPadding(extra = 96.dp)
@@ -183,6 +205,12 @@ fun SettingsScreen(
                                 selected = settings.appTheme == mode,
                                 onClick = { onUpdateSettings { it.copy(appTheme = mode) } },
                                 shape = SegmentedButtonDefaults.itemShape(idx, AppTheme.entries.size),
+                                colors = SegmentedButtonDefaults.colors(
+                                    activeContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.20f),
+                                    activeContentColor = MaterialTheme.colorScheme.onSurface,
+                                    inactiveContainerColor = Color.Transparent,
+                                    inactiveContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                ),
                                 icon = {},
                             ) {
                                 Text(
@@ -257,9 +285,17 @@ fun SettingsScreen(
                             onClick = { showFolderPicker = true },
                             modifier = Modifier.weight(1f),
                         ) {
-                            val excluded = settings.excludedFolders.size
+                            val activeCount = when (settings.folderFilterMode) {
+                                FolderFilterMode.BLACKLIST -> settings.excludedFolders.size
+                                FolderFilterMode.WHITELIST -> settings.includedFolders.size
+                            }
+                            val label = when {
+                                activeCount == 0 -> "Folders"
+                                settings.folderFilterMode == FolderFilterMode.BLACKLIST -> "Folders ($activeCount hidden)"
+                                else -> "Folders ($activeCount allowed)"
+                            }
                             Text(
-                                text = if (excluded > 0) "Folders ($excluded hidden)" else "Folders",
+                                text = label,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -282,7 +318,42 @@ fun SettingsScreen(
                         checked = settings.lrclibEnabled,
                         onCheckedChange = { enabled -> onUpdateSettings { it.copy(lrclibEnabled = enabled) } },
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                        modifier = Modifier.padding(vertical = 8.dp),
+                    )
+                    val topSummary = LyricsSource.normalizeOrder(settings.lyricsSourceOrder)
+                        .take(3)
+                        .joinToString(" → ") { it.displayName.substringBefore(" /") }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { showLyricsPriority = true }
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Source priority",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                text = "$topSummary…",
+                                fontSize = 12.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = "Configure source priority",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(2.dp))
                     TextButton(onClick = onClearLyricsCache) {
                         Text("Clear cache")
                     }
@@ -316,6 +387,441 @@ fun SettingsScreen(
             title = "Settings",
             modifier = Modifier.align(Alignment.TopCenter),
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FolderFilterSheet(
+    mode: FolderFilterMode,
+    folders: List<MusicFolder>,
+    errorText: String?,
+    onModeChange: (FolderFilterMode) -> Unit,
+    onAddFolder: () -> Unit,
+    onRemoveFolder: (String) -> Unit,
+    onClearAll: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Folders", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                if (folders.isNotEmpty()) {
+                    TextButton(onClick = onClearAll) {
+                        Text("Clear all")
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                val modes = listOf(
+                    FolderFilterMode.BLACKLIST to "Blacklist",
+                    FolderFilterMode.WHITELIST to "Whitelist",
+                )
+                modes.forEachIndexed { idx, (m, label) ->
+                    SegmentedButton(
+                        selected = mode == m,
+                        onClick = { onModeChange(m) },
+                        shape = SegmentedButtonDefaults.itemShape(idx, modes.size),
+                        colors = SegmentedButtonDefaults.colors(
+                            activeContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.20f),
+                            activeContentColor = MaterialTheme.colorScheme.onSurface,
+                            inactiveContainerColor = Color.Transparent,
+                            inactiveContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        ),
+                        icon = {},
+                    ) {
+                        Text(label, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Text(
+                text = when (mode) {
+                    FolderFilterMode.BLACKLIST -> "Selected folders and all their subfolders are hidden."
+                    FolderFilterMode.WHITELIST -> "Only selected folders and all their subfolders are shown."
+                },
+                fontSize = 12.5.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            if (!errorText.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = errorText,
+                    fontSize = 12.5.sp,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            if (folders.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.6f))
+                        .padding(horizontal = 16.dp, vertical = 22.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = when (mode) {
+                            FolderFilterMode.BLACKLIST -> "No excluded folders — all music is shown."
+                            FolderFilterMode.WHITELIST -> "No allowed folders yet — all music is shown until you add one."
+                        },
+                        fontSize = 13.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(items = folders, key = { it.path }) { folder ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
+                                .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = if (mode == FolderFilterMode.BLACKLIST) {
+                                        Icons.Rounded.FolderOff
+                                    } else {
+                                        Icons.Rounded.Folder
+                                    },
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = folder.displayName,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val trackLabel = if (folder.trackCount == 1) "1 track" else "${folder.trackCount} tracks"
+                                val countSummary = when {
+                                    folder.subfolderCount == 1 -> "$trackLabel · 1 subfolder"
+                                    folder.subfolderCount > 1 -> "$trackLabel · ${folder.subfolderCount} subfolders"
+                                    else -> trackLabel
+                                }
+                                Text(
+                                    text = countSummary,
+                                    fontSize = 12.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            IconButton(
+                                onClick = { onRemoveFolder(folder.path) },
+                                modifier = Modifier.size(48.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Remove ${folder.displayName}",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            FilledTonalButton(
+                onClick = onAddFolder,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+                shape = RoundedCornerShape(16.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = null,
+                    modifier = Modifier.size(19.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (mode == FolderFilterMode.BLACKLIST) "Exclude folder" else "Allow folder",
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+
+            Spacer(modifier = Modifier.height(20.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LyricsPrioritySheet(
+    currentOrder: List<LyricsSource>,
+    onlineEnabled: Boolean,
+    onOrderChange: (List<LyricsSource>) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val haptics = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val rowHeightDp = 56.dp
+    val rowGapDp = 6.dp
+    val rowStepPx = with(density) { (rowHeightDp + rowGapDp).toPx() }
+
+    val draftOrder = remember { mutableStateListOf<LyricsSource>() }
+    var draggedSource by remember { mutableStateOf<LyricsSource?>(null) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(currentOrder) {
+        if (draggedSource == null) {
+            val normalized = LyricsSource.normalizeOrder(currentOrder)
+            if (draftOrder.toList() != normalized) {
+                draftOrder.clear()
+                draftOrder.addAll(normalized)
+            }
+        }
+    }
+
+    val isDefault = draftOrder.toList() == LyricsSource.DEFAULT_ORDER
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState(), enabled = draggedSource == null)
+                .padding(horizontal = 20.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Lyrics priority", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                if (!isDefault) {
+                    TextButton(
+                        onClick = {
+                            draftOrder.clear()
+                            draftOrder.addAll(LyricsSource.DEFAULT_ORDER)
+                            onOrderChange(LyricsSource.DEFAULT_ORDER)
+                        },
+                    ) {
+                        Text("Reset")
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            Text(
+                text = if (onlineEnabled) {
+                    "Drag handles to change lookup order. Top source wins when found."
+                } else {
+                    "Drag handles to reorder. Online sources are skipped until Online lyrics is turned on."
+                },
+                fontSize = 12.5.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(rowGapDp),
+            ) {
+                draftOrder.forEachIndexed { index, source ->
+                    key(source) {
+                        val isDragging = draggedSource == source
+                        val isDimmed = source.isOnline && !onlineEnabled
+                        val scale by animateFloatAsState(
+                            targetValue = if (isDragging) 1.025f else 1f,
+                            animationSpec = tween(120),
+                            label = "dragScale",
+                        )
+                        val rowBg by animateColorAsState(
+                            targetValue = if (isDragging) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
+                            },
+                            animationSpec = tween(120),
+                            label = "dragBg",
+                        )
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(rowHeightDp)
+                                .zIndex(if (isDragging) 1f else 0f)
+                                .graphicsLayer {
+                                    translationY = if (isDragging) dragOffsetY else 0f
+                                    scaleX = scale
+                                    scaleY = scale
+                                }
+                                .shadow(if (isDragging) 10.dp else 0.dp, RoundedCornerShape(16.dp))
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(rowBg)
+                                .alpha(if (isDimmed && !isDragging) 0.55f else 1f)
+                                .padding(start = 4.dp, end = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .pointerInput(source) {
+                                        detectDragGestures(
+                                            onDragStart = {
+                                                draggedSource = source
+                                                dragOffsetY = 0f
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            },
+                                            onDragEnd = {
+                                                val committed = draftOrder.toList()
+                                                draggedSource = null
+                                                dragOffsetY = 0f
+                                                onOrderChange(committed)
+                                            },
+                                            onDragCancel = {
+                                                val committed = draftOrder.toList()
+                                                draggedSource = null
+                                                dragOffsetY = 0f
+                                                onOrderChange(committed)
+                                            },
+                                            onDrag = { change, dragAmount ->
+                                                change.consume()
+                                                dragOffsetY += dragAmount.y
+                                                var curIdx = draftOrder.indexOf(source)
+                                                if (curIdx < 0) return@detectDragGestures
+                                                while (dragOffsetY > rowStepPx * 0.5f && curIdx < draftOrder.lastIndex) {
+                                                    val next = draftOrder[curIdx + 1]
+                                                    draftOrder[curIdx + 1] = source
+                                                    draftOrder[curIdx] = next
+                                                    curIdx += 1
+                                                    dragOffsetY -= rowStepPx
+                                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                }
+                                                while (dragOffsetY < -rowStepPx * 0.5f && curIdx > 0) {
+                                                    val prev = draftOrder[curIdx - 1]
+                                                    draftOrder[curIdx - 1] = source
+                                                    draftOrder[curIdx] = prev
+                                                    curIdx -= 1
+                                                    dragOffsetY += rowStepPx
+                                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                }
+                                            },
+                                        )
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DragHandle,
+                                    contentDescription = "Reorder ${source.displayName}",
+                                    tint = if (isDragging) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "${index + 1}",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.width(12.dp))
+
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = source.displayName,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = source.formatHint,
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+
+                            if (isDimmed) {
+                                Text(
+                                    text = "Off",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(22.dp))
+        }
     }
 }
 

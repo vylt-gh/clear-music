@@ -12,11 +12,18 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.CalendarToday
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FormatListNumbered
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.SortByAlpha
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -33,14 +40,29 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.clearmusic.core.data.AlbumArtLoader
+import dev.clearmusic.core.data.SortDirection
 import dev.clearmusic.core.data.Track
 import dev.clearmusic.core.data.TrackSortOrder
 import dev.clearmusic.feature.common.BOTTOM_PILL_CLEARANCE
 import dev.clearmusic.feature.common.ClearIcons
+import dev.clearmusic.feature.common.ClearSortSheet
 import dev.clearmusic.feature.common.FloatingGradientHeader
+import dev.clearmusic.feature.common.SortOption
 import dev.clearmusic.feature.common.TrackRow
 import dev.clearmusic.feature.common.gradientHeaderTopPadding
 import dev.clearmusic.feature.common.topEdgeFade
+
+private val TRACK_SORT_OPTIONS = listOf(
+    SortOption(TrackSortOrder.TITLE, "Title", Icons.Rounded.SortByAlpha, TrackSortOrder.TITLE.defaultDirection),
+    SortOption(TrackSortOrder.ARTIST, "Artist", Icons.Rounded.Person, TrackSortOrder.ARTIST.defaultDirection),
+    SortOption(TrackSortOrder.ALBUM, "Album", Icons.Rounded.Album, TrackSortOrder.ALBUM.defaultDirection),
+    SortOption(TrackSortOrder.DATE_ADDED, "Date added", Icons.Rounded.Schedule, TrackSortOrder.DATE_ADDED.defaultDirection),
+    SortOption(TrackSortOrder.DURATION, "Duration", Icons.Rounded.Timer, TrackSortOrder.DURATION.defaultDirection),
+    SortOption(TrackSortOrder.YEAR, "Release year", Icons.Rounded.CalendarToday, TrackSortOrder.YEAR.defaultDirection),
+    SortOption(TrackSortOrder.TRACK_NUMBER, "Track number", Icons.Rounded.FormatListNumbered, TrackSortOrder.TRACK_NUMBER.defaultDirection),
+    SortOption(TrackSortOrder.FOLDER, "Folder", Icons.Rounded.Folder, TrackSortOrder.FOLDER.defaultDirection),
+    SortOption(TrackSortOrder.FILE_TYPE, "Format", Icons.Rounded.AudioFile, TrackSortOrder.FILE_TYPE.defaultDirection),
+)
 
 @Composable
 fun TracksScreen(
@@ -50,23 +72,25 @@ fun TracksScreen(
     isScanning: Boolean,
     hasAudioPermission: Boolean,
     sortOrder: TrackSortOrder,
+    sortDirection: SortDirection,
     albumArtLoader: AlbumArtLoader,
     onRequestPermission: () -> Unit,
     onRescan: () -> Unit,
-    onSortOrderChange: (TrackSortOrder) -> Unit,
+    onSortChange: (TrackSortOrder, SortDirection) -> Unit,
     onPlayTrack: (List<Track>, Int) -> Unit,
     onShuffleTracks: (List<Track>) -> Unit,
     onPlayNext: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
 ) {
-    var sortMenuOpen by remember { mutableStateOf(false) }
+    var sortSheetOpen by remember { mutableStateOf(false) }
     val topPad = gradientHeaderTopPadding(extra = 96.dp)
     val listState = rememberLazyListState()
-    var prevSort by remember { mutableStateOf(sortOrder) }
+    val sortKey = sortOrder to sortDirection
+    var prevSortKey by remember { mutableStateOf(sortKey) }
     var pendingScrollToTop by remember { mutableStateOf(false) }
-    LaunchedEffect(sortOrder) {
-        if (sortOrder != prevSort) {
-            prevSort = sortOrder
+    LaunchedEffect(sortKey) {
+        if (sortKey != prevSortKey) {
+            prevSortKey = sortKey
             if (tracks.size > 1) {
                 pendingScrollToTop = true
             }
@@ -83,6 +107,17 @@ fun TracksScreen(
             pendingScrollToTop = false
             listState.scrollToItem(0)
         }
+    }
+
+    if (sortSheetOpen) {
+        ClearSortSheet(
+            title = "Sort tracks",
+            options = TRACK_SORT_OPTIONS,
+            selected = sortOrder,
+            direction = sortDirection,
+            onDismiss = { sortSheetOpen = false },
+            onSelect = onSortChange,
+        )
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -152,6 +187,7 @@ fun TracksScreen(
             }
         }
 
+        val isDefaultSort = sortOrder == TrackSortOrder.TITLE && sortDirection == SortDirection.ASCENDING
         FloatingGradientHeader(
             title = "Tracks",
             subtitle = when {
@@ -176,40 +212,16 @@ fun TracksScreen(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (isScanning) 0.4f else 1f),
                     )
                 }
-                Box {
-                    IconButton(onClick = { sortMenuOpen = true }) {
-                        Icon(
-                            imageVector = ClearIcons.Sort,
-                            contentDescription = "Sort",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = sortMenuOpen,
-                        onDismissRequest = { sortMenuOpen = false },
-                    ) {
-                        TrackSortOrder.entries.forEach { order ->
-                            val label = when (order) {
-                                TrackSortOrder.TITLE -> "Title"
-                                TrackSortOrder.ARTIST -> "Artist"
-                                TrackSortOrder.ALBUM -> "Album"
-                                TrackSortOrder.DATE_ADDED -> "Recently added"
-                                TrackSortOrder.DURATION -> "Duration"
-                            }
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = if (order == sortOrder) "• $label" else label,
-                                        fontWeight = if (order == sortOrder) FontWeight.SemiBold else FontWeight.Normal,
-                                    )
-                                },
-                                onClick = {
-                                    sortMenuOpen = false
-                                    onSortOrderChange(order)
-                                },
-                            )
-                        }
-                    }
+                IconButton(onClick = { sortSheetOpen = true }) {
+                    Icon(
+                        imageVector = ClearIcons.Sort,
+                        contentDescription = "Sort",
+                        tint = if (isDefaultSort) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        },
+                    )
                 }
             },
             modifier = Modifier.align(Alignment.TopCenter),

@@ -393,7 +393,7 @@ private fun ClearMusicRoot(
         }
     }
 
-    LaunchedEffect(currentTrack?.id, settings.lrclibEnabled, lyricsRetryCount) {
+    LaunchedEffect(currentTrack?.id, settings.lrclibEnabled, settings.lyricsSourceOrder, lyricsRetryCount) {
         val track = currentTrack
         currentLyrics = null
         if (track == null) {
@@ -773,11 +773,12 @@ private fun ClearMusicScreenContent(
             isScanning = isScanning,
             hasAudioPermission = hasAudioPermission,
             sortOrder = settings.sortOrder,
+            sortDirection = settings.trackSortDirection,
             albumArtLoader = app.albumArtLoader,
             onRequestPermission = onRequestAudioPermission,
             onRescan = onRescan,
-            onSortOrderChange = { order ->
-                app.settingsStore.update { it.copy(sortOrder = order) }
+            onSortChange = { order, direction ->
+                app.settingsStore.update { it.copy(sortOrder = order, trackSortDirection = direction) }
             },
             onPlayTrack = { list, idx ->
                 app.playbackController.playTracks(list, idx, shuffle = false)
@@ -802,7 +803,12 @@ private fun ClearMusicScreenContent(
                 selectedAlbumTracks = albumTracks,
                 currentTrackId = currentTrack?.id,
                 isPlaying = isPlaying,
+                sortOrder = settings.albumSortOrder,
+                sortDirection = settings.albumSortDirection,
                 albumArtLoader = app.albumArtLoader,
+                onSortChange = { order, direction ->
+                    app.settingsStore.update { it.copy(albumSortOrder = order, albumSortDirection = direction) }
+                },
                 onSelectAlbum = { album ->
                     if (album == null) onBackAlbumDetail() else onSelectAlbum(album)
                 },
@@ -828,7 +834,12 @@ private fun ClearMusicScreenContent(
                 selectedArtistTracks = artistTracks,
                 currentTrackId = currentTrack?.id,
                 isPlaying = isPlaying,
+                sortOrder = settings.artistSortOrder,
+                sortDirection = settings.artistSortDirection,
                 albumArtLoader = app.albumArtLoader,
+                onSortChange = { order, direction ->
+                    app.settingsStore.update { it.copy(artistSortOrder = order, artistSortDirection = direction) }
+                },
                 onSelectArtist = { artist ->
                     if (artist == null) onBackArtistDetail() else onSelectArtist(artist)
                 },
