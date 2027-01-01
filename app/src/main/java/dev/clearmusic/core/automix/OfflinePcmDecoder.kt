@@ -46,24 +46,24 @@ class OfflinePcmDecoder(context: Context) {
         keepStereo: Boolean = false,
     ): DecodedWindow? {
         if (durationMs <= 0L) return null
-        val extractor = MediaExtractor()
+        var extractor = MediaExtractor()
         var codec: MediaCodec? = null
         try {
-            val opened = runCatching {
-                if (contentUri.isNotBlank()) {
+            var opened = false
+            if (contentUri.isNotBlank()) {
+                opened = runCatching {
                     extractor.setDataSource(appContext, contentUri.toUri(), null)
                     true
-                } else {
-                    false
-                }
-            }.getOrDefault(false) || runCatching {
-                if (filePath.isNotBlank() && File(filePath).exists()) {
+                }.getOrDefault(false)
+            }
+            if (!opened && filePath.isNotBlank() && File(filePath).exists()) {
+                runCatching { extractor.release() }
+                extractor = MediaExtractor()
+                opened = runCatching {
                     extractor.setDataSource(filePath)
                     true
-                } else {
-                    false
-                }
-            }.getOrDefault(false)
+                }.getOrDefault(false)
+            }
             if (!opened) return null
 
             var audioTrackIndex = -1
@@ -92,11 +92,19 @@ class OfflinePcmDecoder(context: Context) {
             codec.configure(inputFormat, null, null, 0)
             codec.start()
 
-            var srcSampleRate = inputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-            var srcChannels = inputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+            var srcSampleRate = if (inputFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                inputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8_000)
+            } else {
+                44_100
+            }
+            var srcChannels = if (inputFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                inputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+            } else {
+                2
+            }
             var pcmEncoding = readPcmEncoding(inputFormat)
 
-            val expectedSrcFrames = ((durationMs + 500L) * srcSampleRate / 1000L).toInt().coerceAtLeast(1024)
+            val expectedSrcFrames = ((durationMs + 500L) * srcSampleRate / 1000L).toInt().coerceIn(1024, 1_500_000)
             val monoBuf = FloatGrowBuffer(expectedSrcFrames)
             val leftBuf = if (keepStereo) FloatGrowBuffer(expectedSrcFrames) else null
             val rightBuf = if (keepStereo) FloatGrowBuffer(expectedSrcFrames) else null
@@ -104,17 +112,22 @@ class OfflinePcmDecoder(context: Context) {
             var actualStartUs = -1L
             var inputDone = false
             var outputDone = false
+            var idleLoops = 0
             val info = MediaCodec.BufferInfo()
             var shortScratch = ShortArray(0)
 
             while (!outputDone) {
                 currentCoroutineContext().ensureActive()
+                var madeProgress = false
 
                 if (!inputDone) {
                     val inIdx = codec.dequeueInputBuffer(10_000L)
                     if (inIdx >= 0) {
+                        madeProgress = true
                         val inBuf = codec.getInputBuffer(inIdx)
-                        if (inBuf != null) {
+                        if (inBuf == null) {
+                            codec.queueInputBuffer(inIdx, 0, 0, 0L, 0)
+                        } else {
                             val sampleSize = extractor.readSampleData(inBuf, 0)
                             if (sampleSize < 0) {
                                 codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
@@ -137,6 +150,7 @@ class OfflinePcmDecoder(context: Context) {
                 val outIdx = codec.dequeueOutputBuffer(info, 10_000L)
                 when {
                     outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        madeProgress = true
                         val fmt = codec.outputFormat
                         if (fmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
                             srcSampleRate = fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8_000)
@@ -147,6 +161,7 @@ class OfflinePcmDecoder(context: Context) {
                         pcmEncoding = readPcmEncoding(fmt)
                     }
                     outIdx >= 0 -> {
+                        madeProgress = true
                         val outBuf = codec.getOutputBuffer(outIdx)
                         if (outBuf != null && info.size > 0) {
                             outBuf.position(info.offset)
@@ -232,6 +247,11 @@ class OfflinePcmDecoder(context: Context) {
                             outputDone = true
                         }
                     }
+                }
+                if (madeProgress) {
+                    idleLoops = 0
+                } else if (++idleLoops > 200) {
+                    return null
                 }
             }
 
@@ -325,7 +345,7 @@ class OfflinePcmDecoder(context: Context) {
                 var sum = 0.0
                 for (t in 0 until TABLE_TAPS) {
                     val x = (t - TABLE_HALF_TAPS + 1) - frac
-                    val w = windowedSinc(x * cutoff, TABLE_HALF_TAPS.toDouble())
+                    val w = windowedSinc(x * cutoff, TABLE_HALF_TAPS.toDouble() * cutoff)
                     raw[t] = w
                     sum += w
                 }
@@ -340,15 +360,20 @@ class OfflinePcmDecoder(context: Context) {
          */
         fun resample(input: FloatArray, srcRate: Int, dstRate: Int): FloatArray {
             if (input.isEmpty() || srcRate <= 0 || dstRate <= 0 || srcRate == dstRate) return input
-            if (srcRate == dstRate * 2) {
-                return decimate2x(input)
+            var cur = input
+            var curRate = srcRate.toDouble()
+            // Stage 2:1 anti-aliased decimation so hi-res 96/192 kHz ratios stay inside (0.5, 1.0].
+            while (curRate >= dstRate * 2.0) {
+                if (curRate == dstRate * 2.0) return decimate2x(cur)
+                cur = decimate2x(cur)
+                curRate *= 0.5
             }
-            val ratio = dstRate.toDouble() / srcRate.toDouble()
-            val outLen = max(1, (input.size * ratio).toInt())
+            val ratio = dstRate.toDouble() / curRate
+            val outLen = max(1, (cur.size * ratio).toInt())
             val out = FloatArray(outLen)
-            val invRatio = srcRate.toDouble() / dstRate.toDouble()
+            val invRatio = curRate / dstRate.toDouble()
             val table = if (ratio <= 0.72) POLYPHASE_DOWN_TABLE else POLYPHASE_UNITY_TABLE
-            val n = input.size
+            val n = cur.size
 
             for (i in 0 until outLen) {
                 val center = i * invRatio
@@ -361,12 +386,12 @@ class OfflinePcmDecoder(context: Context) {
                 var sum = 0f
                 if (base >= 0 && base + TABLE_TAPS <= n) {
                     for (t in 0 until TABLE_TAPS) {
-                        sum += input[base + t] * wRow[t]
+                        sum += cur[base + t] * wRow[t]
                     }
                 } else {
                     for (t in 0 until TABLE_TAPS) {
                         val sIdx = base + t
-                        if (sIdx in 0 until n) sum += input[sIdx] * wRow[t]
+                        if (sIdx in 0 until n) sum += cur[sIdx] * wRow[t]
                     }
                 }
                 out[i] = sum

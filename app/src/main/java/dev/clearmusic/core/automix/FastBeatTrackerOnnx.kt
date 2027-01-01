@@ -117,7 +117,7 @@ class FastBeatTrackerOnnx(
         val melMs = (tMel - t0) / 1_000_000L
         val coreMs = (tCore - tMel) / 1_000_000L
         val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
-        val winDurMs = (mono22k.size * 1000L) / SAMPLE_RATE
+        val winDurMs = copyFrames.toLong() * FRAME_MS
         val grid = SignalFeatures.buildSmoothedBeatGrid(
             rawBeatsMs = beatTimes,
             rawDownbeatsMs = dbTimes.toLongArray(),
@@ -255,7 +255,7 @@ class FastBeatTrackerOnnx(
             val lo = max(0, idx - radius)
             val hi = min(arr.lastIndex, idx + radius)
             for (j in lo..hi) {
-                if (arr[j] > v) return false
+                if (arr[j] > v || (j < idx && arr[j] == v)) return false
             }
             return true
         }

@@ -7,9 +7,9 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Stereo 2-band phase-coherent 2nd-order Butterworth crossover (`LP - HP` yields exact 0.00 dB
- * unity magnitude across all frequencies when `lowGain == highGain == 1.0`) plus an optional
- * sweepable low-pass filter for `FILTER_FADE` transitions.
+ * Stereo 2-band **Linkwitz-Riley 4th-order (LR4)** crossover (`LP2² + HP2²` gives exact **0.0000 dB**
+ * unity magnitude across all frequencies with `-24 dB/oct` slope and `-45 dB` sub-bass cut at 60 Hz,
+ * matching club DJ mixers) plus an optional sweepable low-pass filter for `FILTER_FADE` transitions.
  *
  * Allocation-free per-sample processing with smooth gain interpolation to avoid zipper noise
  * or audible clicks during DJ bass swaps.
@@ -20,7 +20,7 @@ class BiquadCrossoverFilter(
 ) {
     private val sr = sampleRate.coerceAtLeast(8_000).toDouble()
 
-    // Fixed crossover coefficients (2nd-order Butterworth LP & HP, Q = 1/sqrt(2))
+    // Fixed LR4 crossover coefficients (two cascaded 2nd-order Butterworth LP/HP, Q = 1/sqrt(2))
     private val lpB0: Double
     private val lpB1: Double
     private val lpB2: Double
@@ -30,15 +30,21 @@ class BiquadCrossoverFilter(
     private val xA1: Double
     private val xA2: Double
 
-    // Stereo Direct Form II Transposed state for crossover LP & HP
-    private var lpZ1L = 0.0; private var lpZ2L = 0.0
-    private var lpZ1R = 0.0; private var lpZ2R = 0.0
-    private var hpZ1L = 0.0; private var hpZ2L = 0.0
-    private var hpZ1R = 0.0; private var hpZ2R = 0.0
+    // Stereo Direct Form II Transposed state for 2 cascaded LP & 2 cascaded HP stages
+    private var lp1Z1L = 0.0; private var lp1Z2L = 0.0
+    private var lp1Z1R = 0.0; private var lp1Z2R = 0.0
+    private var lp2Z1L = 0.0; private var lp2Z2L = 0.0
+    private var lp2Z1R = 0.0; private var lp2Z2R = 0.0
+    private var hp1Z1L = 0.0; private var hp1Z2L = 0.0
+    private var hp1Z1R = 0.0; private var hp1Z2R = 0.0
+    private var hp2Z1L = 0.0; private var hp2Z2L = 0.0
+    private var hp2Z1R = 0.0; private var hp2Z2R = 0.0
 
     // Optional sweepable LPF (used during FILTER_FADE)
     private var sweepCutoffHz = 20_000.0
+    private var lastCoeffCutoffHz = 20_000.0
     private var sweepActive = false
+    private var crossoverEngaged = false
     private var swB0 = 1.0; private var swB1 = 0.0; private var swB2 = 0.0
     private var swA1 = 0.0; private var swA2 = 0.0
     private var swZ1L = 0.0; private var swZ2L = 0.0
@@ -71,32 +77,45 @@ class BiquadCrossoverFilter(
     }
 
     fun setTargets(lowGain: Float, highGain: Float, sweepLpfHz: Float = 20_000f) {
-        targetLowGain = lowGain.toDouble().coerceIn(0.0, 1.5)
-        targetHighGain = highGain.toDouble().coerceIn(0.0, 1.5)
+        if (lowGain.isFinite()) targetLowGain = lowGain.toDouble().coerceIn(0.0, 1.5)
+        if (highGain.isFinite()) targetHighGain = highGain.toDouble().coerceIn(0.0, 1.5)
+        if (abs(targetLowGain - 1.0) >= 1e-4 || abs(targetHighGain - 1.0) >= 1e-4) {
+            crossoverEngaged = true
+        }
+        if (!sweepLpfHz.isFinite()) return
         val clampedCutoff = sweepLpfHz.toDouble().coerceIn(180.0, sr * 0.45)
         val wantSweep = clampedCutoff < sr * 0.38
-        if (wantSweep && (!sweepActive || abs(clampedCutoff - sweepCutoffHz) > 12.0)) {
+        if (wantSweep && !sweepActive) {
+            swZ1L = 0.0; swZ2L = 0.0; swZ1R = 0.0; swZ2R = 0.0
             updateSweepCoeffs(clampedCutoff)
+            lastCoeffCutoffHz = clampedCutoff
+        } else if (wantSweep && abs(clampedCutoff - lastCoeffCutoffHz) > 12.0) {
+            updateSweepCoeffs(clampedCutoff)
+            lastCoeffCutoffHz = clampedCutoff
         }
         sweepActive = wantSweep
         sweepCutoffHz = clampedCutoff
     }
 
     fun isBypassed(): Boolean =
-        !sweepActive &&
+        !sweepActive && !crossoverEngaged &&
             abs(curLowGain - 1.0) < 1e-4 &&
             abs(curHighGain - 1.0) < 1e-4 &&
             abs(targetLowGain - 1.0) < 1e-4 &&
             abs(targetHighGain - 1.0) < 1e-4
 
     fun reset() {
-        lpZ1L = 0.0; lpZ2L = 0.0; lpZ1R = 0.0; lpZ2R = 0.0
-        hpZ1L = 0.0; hpZ2L = 0.0; hpZ1R = 0.0; hpZ2R = 0.0
+        lp1Z1L = 0.0; lp1Z2L = 0.0; lp1Z1R = 0.0; lp1Z2R = 0.0
+        lp2Z1L = 0.0; lp2Z2L = 0.0; lp2Z1R = 0.0; lp2Z2R = 0.0
+        hp1Z1L = 0.0; hp1Z2L = 0.0; hp1Z1R = 0.0; hp1Z2R = 0.0
+        hp2Z1L = 0.0; hp2Z2L = 0.0; hp2Z1R = 0.0; hp2Z2R = 0.0
         swZ1L = 0.0; swZ2L = 0.0; swZ1R = 0.0; swZ2R = 0.0
         curLowGain = 1.0; curHighGain = 1.0
         targetLowGain = 1.0; targetHighGain = 1.0
         sweepActive = false
+        crossoverEngaged = false
         sweepCutoffHz = 20_000.0
+        lastCoeffCutoffHz = 20_000.0
     }
 
     /** Processes [frameCount] interleaved stereo frames in-place starting at [offsetFrames]. */
@@ -111,26 +130,38 @@ class BiquadCrossoverFilter(
             val inL = interleaved[idx].toDouble()
             val inR = interleaved[idx + 1].toDouble()
 
-            // LP branch
-            val lpL = lpB0 * inL + lpZ1L
-            lpZ1L = lpB1 * inL - xA1 * lpL + lpZ2L
-            lpZ2L = lpB2 * inL - xA2 * lpL
+            // LP stage 1 -> stage 2 (LR4 low band)
+            val lp1L = lpB0 * inL + lp1Z1L
+            lp1Z1L = lpB1 * inL - xA1 * lp1L + lp1Z2L
+            lp1Z2L = lpB2 * inL - xA2 * lp1L
+            val lpL = lpB0 * lp1L + lp2Z1L
+            lp2Z1L = lpB1 * lp1L - xA1 * lpL + lp2Z2L
+            lp2Z2L = lpB2 * lp1L - xA2 * lpL
 
-            val lpR = lpB0 * inR + lpZ1R
-            lpZ1R = lpB1 * inR - xA1 * lpR + lpZ2R
-            lpZ2R = lpB2 * inR - xA2 * lpR
+            val lp1R = lpB0 * inR + lp1Z1R
+            lp1Z1R = lpB1 * inR - xA1 * lp1R + lp1Z2R
+            lp1Z2R = lpB2 * inR - xA2 * lp1R
+            val lpR = lpB0 * lp1R + lp2Z1R
+            lp2Z1R = lpB1 * lp1R - xA1 * lpR + lp2Z2R
+            lp2Z2R = lpB2 * lp1R - xA2 * lpR
 
-            // HP branch (inverted sign in sum preserves exact unity all-pass magnitude)
-            val hpL = hpB0 * inL + hpZ1L
-            hpZ1L = hpB1 * inL - xA1 * hpL + hpZ2L
-            hpZ2L = hpB2 * inL - xA2 * hpL
+            // HP stage 1 -> stage 2 (LR4 high band)
+            val hp1L = hpB0 * inL + hp1Z1L
+            hp1Z1L = hpB1 * inL - xA1 * hp1L + hp1Z2L
+            hp1Z2L = hpB2 * inL - xA2 * hp1L
+            val hpL = hpB0 * hp1L + hp2Z1L
+            hp2Z1L = hpB1 * hp1L - xA1 * hpL + hp2Z2L
+            hp2Z2L = hpB2 * hp1L - xA2 * hpL
 
-            val hpR = hpB0 * inR + hpZ1R
-            hpZ1R = hpB1 * inR - xA1 * hpR + hpZ2R
-            hpZ2R = hpB2 * inR - xA2 * hpR
+            val hp1R = hpB0 * inR + hp1Z1R
+            hp1Z1R = hpB1 * inR - xA1 * hp1R + hp1Z2R
+            hp1Z2R = hpB2 * inR - xA2 * hp1R
+            val hpR = hpB0 * hp1R + hp2Z1R
+            hp2Z1R = hpB1 * hp1R - xA1 * hpR + hp2Z2R
+            hp2Z2R = hpB2 * hp1R - xA2 * hpR
 
-            var outL = curLowGain * lpL - curHighGain * hpL
-            var outR = curLowGain * lpR - curHighGain * hpR
+            var outL = curLowGain * lpL + curHighGain * hpL
+            var outR = curLowGain * lpR + curHighGain * hpR
 
             if (sweepActive) {
                 val sL = swB0 * outL + swZ1L

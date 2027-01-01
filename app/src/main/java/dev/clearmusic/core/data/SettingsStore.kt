@@ -31,10 +31,13 @@ class SettingsStore(context: Context) {
     fun saveBootVibrantSeed(seed: dev.clearmusic.core.theme.VibrantPaletteSeed?) {
         prefs.edit {
             if (seed == null) {
-                remove(KEY_BOOT_SEED_PRIMARY).remove(KEY_BOOT_SEED_ACCENT)
+                remove(KEY_BOOT_SEED_PRIMARY)
+                    .remove(KEY_BOOT_SEED_ACCENT)
+                    .remove(KEY_BOOT_SEED_PALETTE)
             } else {
                 putInt(KEY_BOOT_SEED_PRIMARY, seed.primaryArgb)
                     .putInt(KEY_BOOT_SEED_ACCENT, seed.accentArgb)
+                    .putString(KEY_BOOT_SEED_PALETTE, seed.livingPalette.joinToString(","))
             }
         }
     }
@@ -43,7 +46,17 @@ class SettingsStore(context: Context) {
         if (!prefs.contains(KEY_BOOT_SEED_PRIMARY)) return null
         val primary = prefs.getInt(KEY_BOOT_SEED_PRIMARY, 0)
         val accent = prefs.getInt(KEY_BOOT_SEED_ACCENT, primary)
-        return dev.clearmusic.core.theme.VibrantPaletteSeed(primaryArgb = primary, accentArgb = accent)
+        val rawPal = prefs.getString(KEY_BOOT_SEED_PALETTE, null).orEmpty()
+        val palette = if (rawPal.isBlank()) {
+            emptyList()
+        } else {
+            rawPal.split(',').mapNotNull { it.trim().toIntOrNull() }
+        }
+        return dev.clearmusic.core.theme.VibrantPaletteSeed(
+            primaryArgb = primary,
+            accentArgb = accent,
+            livingPalette = palette,
+        )
     }
 
     private fun load(): MusicSettings {
@@ -168,5 +181,6 @@ class SettingsStore(context: Context) {
         private const val KEY_ARTIST_SORT_DIR = "artist_sort_direction"
         private const val KEY_BOOT_SEED_PRIMARY = "boot_seed_primary"
         private const val KEY_BOOT_SEED_ACCENT = "boot_seed_accent"
+        private const val KEY_BOOT_SEED_PALETTE = "boot_seed_palette"
     }
 }

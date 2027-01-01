@@ -35,6 +35,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -78,10 +79,26 @@ fun SearchScreen(
     onAddToQueue: (Track) -> Unit,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
-    val results = remember(query, tracks, albums, artists) { onSearch(query) }
+    var settledQuery by remember { mutableStateOf("") }
+    var results by remember { mutableStateOf(SearchResults()) }
+    LaunchedEffect(query, tracks, albums, artists) {
+        if (query.isBlank()) {
+            results = SearchResults()
+            settledQuery = query
+            return@LaunchedEffect
+        }
+        kotlinx.coroutines.delay(90L)
+        val computed = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            onSearch(query)
+        }
+        results = computed
+        settledQuery = query
+    }
     val topPad = gradientHeaderTopPadding(extra = 148.dp)
     val focusManager = LocalFocusManager.current
 
+    val imeOpen = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
+    val listBottomPad = if (imeOpen) 12.dp else BOTTOM_PILL_CLEARANCE
     val bottomInset = WindowInsets.navigationBars.union(WindowInsets.ime).asPaddingValues().calculateBottomPadding()
     Box(
         modifier = Modifier
@@ -93,7 +110,7 @@ fun SearchScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(top = topPad, bottom = BOTTOM_PILL_CLEARANCE),
+                        .padding(top = topPad, bottom = listBottomPad),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -103,11 +120,11 @@ fun SearchScreen(
                     )
                 }
             }
-            results.isEmpty -> {
+            settledQuery == query && results.isEmpty -> {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(top = topPad, bottom = BOTTOM_PILL_CLEARANCE),
+                        .padding(top = topPad, bottom = listBottomPad),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -122,7 +139,7 @@ fun SearchScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .topEdgeFade(headerBottom = topPad),
-                    contentPadding = PaddingValues(top = topPad, bottom = BOTTOM_PILL_CLEARANCE),
+                    contentPadding = PaddingValues(top = topPad, bottom = listBottomPad),
                 ) {
                     if (results.tracks.isNotEmpty()) {
                         item { SectionLabel("Tracks (${results.tracks.size})") }

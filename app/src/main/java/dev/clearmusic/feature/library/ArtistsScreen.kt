@@ -93,6 +93,8 @@ fun ArtistsScreen(
     onPlayNext: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
 ) {
+    var sortSheetOpen by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
     if (selectedArtist != null) {
         ArtistDetailScreen(
             artist = selectedArtist,
@@ -109,9 +111,6 @@ fun ArtistsScreen(
         )
         return
     }
-
-    var sortSheetOpen by remember { mutableStateOf(false) }
-    val listState = rememberLazyListState()
     val sortKey = sortOrder to sortDirection
     var prevSortKey by remember { mutableStateOf(sortKey) }
     var pendingScrollToTop by remember { mutableStateOf(false) }

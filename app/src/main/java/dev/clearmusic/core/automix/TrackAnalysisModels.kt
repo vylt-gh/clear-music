@@ -54,14 +54,18 @@ data class WindowEnvelope(
 
     private fun sampleArrayAt(arr: FloatArray, trackMs: Long): Float {
         if (arr.isEmpty() || hopMs <= 0) return 0f
-        val idx = ((trackMs - startOffsetMs) / hopMs).toInt().coerceIn(0, arr.lastIndex)
+        val idx = Math.floorDiv(trackMs - startOffsetMs, hopMs.toLong()).toInt()
+        if (idx !in arr.indices) return 0f
         return arr[idx]
     }
 
     private fun averageRange(arr: FloatArray, startMs: Long, endMs: Long): Float {
         if (arr.isEmpty() || hopMs <= 0 || endMs <= startMs) return 0f
-        val i0 = ((startMs - startOffsetMs) / hopMs).toInt().coerceIn(0, arr.lastIndex)
-        val i1 = ((endMs - startOffsetMs) / hopMs).toInt().coerceIn(i0, arr.lastIndex)
+        val raw0 = Math.floorDiv(startMs - startOffsetMs, hopMs.toLong()).toInt()
+        val raw1 = Math.floorDiv(endMs - startOffsetMs, hopMs.toLong()).toInt()
+        if (raw1 < 0 || raw0 > arr.lastIndex) return 0f
+        val i0 = raw0.coerceIn(0, arr.lastIndex)
+        val i1 = raw1.coerceIn(i0, arr.lastIndex)
         var sum = 0f
         var n = 0
         for (i in i0..i1) {
@@ -169,4 +173,5 @@ data class AutomixUiState(
     val libraryProgressDone: Int = 0,
     val libraryProgressTotal: Int = 0,
     val libraryAnalyzing: Boolean = false,
+    val cacheVersion: Int = 0,
 )

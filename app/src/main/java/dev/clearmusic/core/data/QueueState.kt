@@ -173,7 +173,12 @@ data class QueueState(
         }
         val nextIdx = if (curId != null) {
             val found = nextActive.indexOf(curId)
-            if (found >= 0) found else currentIndex.coerceIn(0, nextActive.lastIndex)
+            if (found >= 0) {
+                found
+            } else {
+                val survivingBefore = activeIds.take(currentIndex.coerceIn(0, activeIds.size)).count { it in validIds }
+                survivingBefore.coerceIn(0, nextActive.lastIndex)
+            }
         } else {
             0
         }

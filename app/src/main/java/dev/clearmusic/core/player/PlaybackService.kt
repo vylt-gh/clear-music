@@ -70,12 +70,14 @@ class PlaybackService : MediaSessionService() {
                 AudioManager.AUDIOFOCUS_LOSS -> {
                     hasAudioFocus = false
                     resumeOnFocusGain = false
-                    sp.pause()
+                    eng.setPlayWhenReady(false, Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS)
+                    sp.notifyEngineStateChanged()
                 }
                 AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                     hasAudioFocus = false
-                    resumeOnFocusGain = eng.playWhenReady
-                    sp.pause()
+                    resumeOnFocusGain = resumeOnFocusGain || eng.playWhenReady
+                    eng.setPlayWhenReady(false, Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS)
+                    sp.notifyEngineStateChanged()
                 }
                 AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
                     eng.setVolume(0.22f)
@@ -123,7 +125,10 @@ class PlaybackService : MediaSessionService() {
             engine = eng,
             audioAttributes = media3Attrs,
             onRequestFocus = { requestAudioFocus() },
-            onAbandonFocus = { abandonAudioFocus() },
+            onAbandonFocus = {
+                resumeOnFocusGain = false
+                abandonAudioFocus()
+            },
         )
         engine = eng
         sessionPlayer = spRef

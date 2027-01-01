@@ -68,6 +68,11 @@ class AlbumArtLoader(context: Context) {
 
     fun isKnownMissing(cacheKey: String): Boolean = cacheKey in missingKeys
 
+    fun isKnownMissing(contentUri: String, albumArtUri: String, targetSizePx: Int): Boolean {
+        val trackMissingKey = if (contentUri.isNotBlank()) "$contentUri@$targetSizePx" else cacheKeyFor(contentUri, albumArtUri, targetSizePx)
+        return trackMissingKey in missingKeys
+    }
+
     fun clearMissingCache() {
         missingKeys.clear()
     }
@@ -79,30 +84,32 @@ class AlbumArtLoader(context: Context) {
         allowSlowFallback: Boolean,
     ): CachedArt? {
         val key = cacheKeyFor(contentUri, albumArtUri, targetSizePx)
+        val trackMissingKey = if (contentUri.isNotBlank()) "$contentUri@$targetSizePx" else key
         artCache.get(key)?.takeIf { !it.bitmap.isRecycled }?.let { return it }
-        if (key in missingKeys) return null
+        if (trackMissingKey in missingKeys) return null
 
-        val flightKey = if (allowSlowFallback) "$key#slow" else "$key#fast"
+        val flightKey = if (allowSlowFallback) "$trackMissingKey#slow" else "$key#fast"
         val deferred = inFlight.computeIfAbsent(flightKey) {
             loaderScope.async {
                 try {
                     val decoded = decodeArt(contentUri, albumArtUri, targetSizePx, allowSlowFallback)
                         ?.let { raw ->
                             val smoothed = if (targetSizePx <= 400) {
-                                downsampleSmoothly(raw, targetSizePx)
+                                runCatching { downsampleSmoothly(raw, targetSizePx) }.getOrDefault(raw)
                             } else {
                                 raw
                             }
+                            if (smoothed !== raw && !raw.isRecycled) raw.recycle()
                             runCatching { smoothed.setHasMipMap(true) }
                             smoothed
                         }
                     if (decoded != null) {
                         val entry = CachedArt(decoded, decoded.asImageBitmap())
                         artCache.put(key, entry)
-                        missingKeys.remove(key)
+                        missingKeys.remove(trackMissingKey)
                         entry
                     } else {
-                        if (allowSlowFallback && artCache.get(key) == null) missingKeys.add(key)
+                        if (allowSlowFallback && artCache.get(key) == null) missingKeys.add(trackMissingKey)
                         null
                     }
                 } finally {
@@ -272,6 +279,6 @@ class AlbumArtLoader(context: Context) {
             inSampleSize = sampleSize
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        return runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) }.getOrNull()
     }
 }

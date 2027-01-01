@@ -8,6 +8,7 @@ import dev.clearmusic.core.data.SettingsStore
 import dev.clearmusic.core.data.Track
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -15,6 +16,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import java.util.concurrent.Executors
 
@@ -37,10 +41,10 @@ class AutomixCoordinator(
     }.asCoroutineDispatcher()
     private val scope = CoroutineScope(SupervisorJob() + analysisDispatcher)
 
-    private var pairPlanJob: Job? = null
-    private var libraryJob: Job? = null
-    private var idleReleaseJob: Job? = null
-    private var lastMixEmitMs: Long = 0L
+    @Volatile private var pairPlanJob: Job? = null
+    @Volatile private var libraryJob: Job? = null
+    @Volatile private var idleReleaseJob: Job? = null
+    @Volatile private var lastMixEmitMs: Long = 0L
 
     private val _currentPlan = MutableStateFlow<TransitionPlan?>(null)
     val currentPlan: StateFlow<TransitionPlan?> = _currentPlan.asStateFlow()
@@ -48,7 +52,7 @@ class AutomixCoordinator(
     private val _uiState = MutableStateFlow(AutomixUiState(enabled = settingsStore.settings.value.automixEnabled))
     val uiState: StateFlow<AutomixUiState> = _uiState.asStateFlow()
 
-    private var lastPairKey: String? = null
+    @Volatile private var lastPairKey: String? = null
 
     fun onQueueOrSettingsChanged(
         currentTrack: Track?,
@@ -66,17 +70,18 @@ class AutomixCoordinator(
             return
         }
 
-        val key = "${currentTrack.id}->${nextTrack.id}|${settings.automixStyle}|${settings.automixMaxStretchPct}|${settings.automixVocalGuardEnabled}|${settings.automixBeatEngine}|${analyzer.isBeatModelReady()}|${analyzer.isVocalModelReady()}"
-        if (key == lastPairKey && (_currentPlan.value != null || pairPlanJob?.isActive == true)) {
+        val resolvedId = analyzer.activeAnalyzerId(settings.automixBeatEngine)
+        val key = "${currentTrack.id}->${nextTrack.id}|${settings.automixStyle}|${settings.automixMaxStretchPct}|${settings.automixVocalGuardEnabled}|$resolvedId|${analyzer.isVocalModelReady()}"
+        if (key == lastPairKey) {
             return
         }
         lastPairKey = key
         pairPlanJob?.cancel()
+        idleReleaseJob?.cancel()
         _currentPlan.value = null
         updateUi { it.copy(isAnalyzing = true, activePlan = null) }
 
-        pairPlanJob = scope.launch {
-            idleReleaseJob?.cancel()
+        val startedPairJob = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 val fromAnalysis = analyzer.getOrAnalyze(currentTrack, settings.automixVocalGuardEnabled, settings.automixBeatEngine)
                 val toAnalysis = analyzer.getOrAnalyze(nextTrack, settings.automixVocalGuardEnabled, settings.automixBeatEngine)
@@ -87,9 +92,10 @@ class AutomixCoordinator(
                     maxStretchPct = settings.automixMaxStretchPct,
                     vocalGuardEnabled = settings.automixVocalGuardEnabled,
                 )
+                currentCoroutineContext().ensureActive()
                 if (lastPairKey == key) {
                     _currentPlan.value = plan
-                    updateUi { it.copy(isAnalyzing = false, activePlan = plan) }
+                    updateUi { it.copy(isAnalyzing = false, activePlan = plan, cacheVersion = it.cacheVersion + 1) }
                     Log.i(TAG, "Planned transition ${currentTrack.title} -> ${nextTrack.title}: ${plan?.mode} (${plan?.summary})")
                 }
             } catch (ce: CancellationException) {
@@ -104,6 +110,8 @@ class AutomixCoordinator(
                 scheduleIdleModelRelease()
             }
         }
+        pairPlanJob = startedPairJob
+        startedPairJob.start()
     }
 
     fun updateMixingProgress(isMixing: Boolean, progress: Float, plan: TransitionPlan?) {
@@ -123,7 +131,7 @@ class AutomixCoordinator(
             it.copy(
                 isMixing = isMixing,
                 mixProgress = clamped,
-                activePlan = if (isMixing) (plan ?: it.activePlan) else null,
+                activePlan = if (isMixing) (plan ?: it.activePlan) else (plan ?: _currentPlan.value),
             )
         }
     }
@@ -140,21 +148,26 @@ class AutomixCoordinator(
                 libraryProgressTotal = tracks.size,
             )
         }
-        libraryJob = scope.launch {
+        lateinit var startedJob: Job
+        startedJob = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 for ((idx, track) in tracks.withIndex()) {
                     analyzer.getOrAnalyze(track, useVocal, beatEngine)
-                    updateUi { it.copy(libraryProgressDone = idx + 1) }
+                    updateUi { it.copy(libraryProgressDone = idx + 1, cacheVersion = it.cacheVersion + 1) }
                     // Light breather between tracks so the SoC stays cool and UI remains 120fps
                     delay(30L)
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } finally {
-                updateUi { it.copy(libraryAnalyzing = false) }
+                if (libraryJob === startedJob) {
+                    updateUi { it.copy(libraryAnalyzing = false) }
+                }
                 scheduleIdleModelRelease()
             }
         }
+        libraryJob = startedJob
+        startedJob.start()
     }
 
     private fun scheduleIdleModelRelease() {
@@ -175,10 +188,26 @@ class AutomixCoordinator(
 
     fun clearAnalysisCache() {
         cancelAnalyzeEntireLibrary()
-        analyzer.cache.clear()
+        pairPlanJob?.cancel()
+        pairPlanJob = null
+        idleReleaseJob?.cancel()
+        idleReleaseJob = null
         lastPairKey = null
         _currentPlan.value = null
-        updateUi { it.copy(activePlan = null, libraryProgressDone = 0, libraryProgressTotal = 0) }
+        updateUi {
+            it.copy(
+                activePlan = null,
+                isAnalyzing = false,
+                libraryProgressDone = 0,
+                libraryProgressTotal = 0,
+            )
+        }
+        // Single-threaded FIFO analysisDispatcher ensures clear() runs off the main thread and
+        // strictly after any cancelled in-flight analysis unwinds from cache.put().
+        scope.launch {
+            analyzer.cache.clear()
+            updateUi { it.copy(cacheVersion = it.cacheVersion + 1) }
+        }
     }
 
     suspend fun releaseModels() {
@@ -186,7 +215,7 @@ class AutomixCoordinator(
     }
 
     private inline fun updateUi(transform: (AutomixUiState) -> AutomixUiState) {
-        _uiState.value = transform(_uiState.value)
+        _uiState.update(transform)
     }
 
     companion object {

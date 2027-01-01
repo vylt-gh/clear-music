@@ -50,7 +50,8 @@ fun CurvedPillProgressBar(
         val effW = right - left
         val effH = bottom - top
         val r = PillGeometry.clampedRadiusPx((cornerRadius.toPx() - inset).coerceAtLeast(0f), effW, effH)
-        val progress = progressState.value.coerceIn(0f, 1f)
+        val rawP = progressState.value
+        val progress = (if (rawP.isFinite()) rawP else 0f).coerceIn(0f, 1f)
 
         cache.ensureGeometry(w, h, r, strokePx, left, top, right, bottom, midY)
 

@@ -21,8 +21,11 @@ import kotlin.math.tanh
 class MixerDeckSlot(val index: Int) {
     val ringBuffer = DeckPcmRingBuffer()
     internal val filter = BiquadCrossoverFilter(DeckPcmRingBuffer.SAMPLE_RATE, 220.0)
+    internal val stretcherLock = Any()
     internal var stretcher: RubberBandStretcherHandle? = null
-    internal var stretcherActive = false
+    @Volatile internal var stretcherActive = false
+    internal var stretcherPendingTrimFrames = 0
+    internal var stretcherNeedsPad = false
 
     @Volatile var active: Boolean = false
     @Volatile var targetGain: Float = 1f
@@ -35,14 +38,14 @@ class MixerDeckSlot(val index: Int) {
     @Volatile internal var pendingResetStretcher: Boolean = false
     @Volatile internal var pendingResetFilter: Boolean = false
 
-    fun configureNeutral(isActive: Boolean) {
+    fun configureNeutral(isActive: Boolean, resetStretcher: Boolean = true) {
         targetGain = 1f
         targetLowGain = 1f
         targetHighGain = 1f
         targetSweepLpfHz = 20_000f
         targetSpeed = 1.0
         pendingResetFilter = true
-        pendingResetStretcher = true
+        if (resetStretcher) pendingResetStretcher = true
         active = isActive
         if (isActive) currentGain = 1f
     }
@@ -94,9 +97,10 @@ class AutomixMixer(
     @Volatile private var outputLatencyUs = 96_000L
 
     private var currentMasterVolume = 1f
-    private var audioTrack: AudioTrack? = null
+    @Volatile private var audioTrack: AudioTrack? = null
     private var mixerThread: Thread? = null
     private val trackLock = Any()
+    private val releaseGuard = java.util.concurrent.atomic.AtomicBoolean(false)
 
     // Anti-pop fade-in on resume (10ms)
     @Volatile private var fadeInFramesRemaining = 0
@@ -122,15 +126,35 @@ class AutomixMixer(
     fun prewarmStretchers(): Long {
         var delayFrames = 0
         for (slot in decks) {
-            if (slot.stretcher == null) {
-                val rb = RubberBandStretcherHandle(SAMPLE_RATE, 2, useR3 = true)
-                if (rb.isAvailable) {
-                    slot.stretcher = rb
+            synchronized(slot.stretcherLock) {
+                if (slot.stretcher == null) {
+                    val rb = RubberBandStretcherHandle(SAMPLE_RATE, 2, useR3 = true)
+                    if (rb.isAvailable) {
+                        slot.stretcher = rb
+                    }
                 }
+                slot.stretcher?.let { delayFrames = max(delayFrames, it.startDelayFrames) }
             }
-            slot.stretcher?.let { delayFrames = max(delayFrames, it.startDelayFrames) }
         }
         return (delayFrames * 1000L) / SAMPLE_RATE
+    }
+
+    /** Prepares [slot]'s stretcher with exact starting speed + R3 pad/trim flags before cue start. */
+    fun primeSlotStretcher(slotIndex: Int, initialSpeed: Double) {
+        val slot = decks.getOrNull(slotIndex) ?: return
+        synchronized(slot.stretcherLock) {
+            if (slot.active && slot.stretcherActive) return
+            val rb = slot.stretcher ?: RubberBandStretcherHandle(SAMPLE_RATE, 2, useR3 = true).also {
+                slot.stretcher = it
+            }
+            if (!rb.isAvailable) return
+            rb.reset()
+            rb.setTempoMultiplier(initialSpeed)
+            slot.stretcherPendingTrimFrames = rb.startDelayFrames
+            slot.stretcherNeedsPad = rb.preferredStartPadFrames > 0
+            slot.stretcherActive = false
+            slot.pendingResetStretcher = false
+        }
     }
 
     fun startOutput() {
@@ -157,20 +181,44 @@ class AutomixMixer(
     }
 
     fun release() {
+        if (!releaseGuard.compareAndSet(false, true)) return
         released = true
         running = false
         outputPlaying = false
+        // Unblock WRITE_BLOCKING before joining mixerThread so we never free native state in-use.
+        synchronized(trackLock) {
+            runCatching {
+                audioTrack?.pause()
+                audioTrack?.flush()
+                audioTrack?.stop()
+            }
+        }
         val t = mixerThread
         mixerThread = null
-        runCatching { t?.join(600L) }
+        if (t != null && t !== Thread.currentThread()) {
+            var waited = false
+            while (!waited && t.isAlive) {
+                try {
+                    t.join(2_000L)
+                    waited = !t.isAlive
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    break
+                }
+            }
+        }
         synchronized(trackLock) {
-            runCatching { audioTrack?.stop() }
             runCatching { audioTrack?.release() }
             audioTrack = null
         }
         for (slot in decks) {
-            runCatching { slot.stretcher?.close() }
-            slot.stretcher = null
+            synchronized(slot.stretcherLock) {
+                runCatching { slot.stretcher?.close() }
+                slot.stretcher = null
+                slot.stretcherActive = false
+                slot.stretcherPendingTrimFrames = 0
+                slot.stretcherNeedsPad = false
+            }
         }
         AudioReactiveState.reset()
     }
@@ -225,9 +273,6 @@ class AutomixMixer(
                 continue
             }
 
-            // Let AutomixEngine update crossfade/EQ/tempo parameters before mixing this 10.67ms block
-            onBlockMixed(blockDurMs)
-
             mixBuf.fill(0f)
             var anyDeckProduced = false
 
@@ -237,9 +282,15 @@ class AutomixMixer(
                     slot.filter.reset()
                 }
                 if (slot.pendingResetStretcher) {
-                    slot.pendingResetStretcher = false
-                    slot.stretcher?.reset()
-                    slot.stretcherActive = false
+                    synchronized(slot.stretcherLock) {
+                        if (slot.pendingResetStretcher) {
+                            slot.pendingResetStretcher = false
+                            slot.stretcher?.reset()
+                            slot.stretcherActive = false
+                            slot.stretcherPendingTrimFrames = 0
+                            slot.stretcherNeedsPad = false
+                        }
+                    }
                 }
                 if (!slot.active) continue
 
@@ -247,7 +298,7 @@ class AutomixMixer(
                 if (produced <= 0) continue
                 anyDeckProduced = true
 
-                // Apply 2-band Butterworth bass-swap EQ crossover (fast-path bypassed when neutral)
+                // Apply 2-band complementary bass-swap EQ crossover (fast-path bypassed when neutral)
                 slot.filter.setTargets(slot.targetLowGain, slot.targetHighGain, slot.targetSweepLpfHz)
                 slot.filter.processInPlace(deckScratch, 0, produced)
 
@@ -266,10 +317,13 @@ class AutomixMixer(
             }
 
             if (!anyDeckProduced) {
-                // Avoid busy-spinning while ExoPlayer buffers up after seek/start
+                // Avoid busy-spinning or advancing mixElapsedMs while ExoPlayer buffers after seek/start
                 SystemClock.sleep(4L)
                 continue
             }
+
+            // Advance Automix timeline only when real audio frames are produced & queued
+            onBlockMixed(blockDurMs)
 
             // Apply master volume (ducking) + soft-knee limiter + fade-in ramp
             val startMv = currentMasterVolume
@@ -296,9 +350,9 @@ class AutomixMixer(
             fadeInFramesRemaining = fadeRem
 
             val track = audioTrack
-            if (track != null && outputPlaying) {
+            if (track != null && running && outputPlaying) {
                 val written = track.write(mixBuf, 0, BLOCK_FRAMES * 2, AudioTrack.WRITE_BLOCKING)
-                if (written > 0) {
+                if (written > 0 && outputPlaying) {
                     pushAudioReactive(mixBuf, BLOCK_FRAMES)
                 }
             }
@@ -322,49 +376,87 @@ class AutomixMixer(
             return read
         }
 
-        val rb = slot.stretcher ?: RubberBandStretcherHandle(SAMPLE_RATE, 2, useR3 = true).also {
-            slot.stretcher = it
-        }
-        if (!rb.isAvailable) {
-            val read = slot.ringBuffer.read(out, 0, wantFrames)
-            if (read in 1 until wantFrames) out.fill(0f, read * 2, wantFrames * 2)
-            return read
-        }
-
-        slot.stretcherActive = true
-        rb.setTempoMultiplier(speed)
-
-        var collected = 0
-        var guardIterations = 0
-        while (collected < wantFrames && guardIterations < 16) {
-            guardIterations++
-            val got = rb.retrieve(out, collected, wantFrames - collected)
-            if (got > 0) {
-                collected += got
-                if (collected >= wantFrames) break
+        synchronized(slot.stretcherLock) {
+            val rb = slot.stretcher ?: RubberBandStretcherHandle(SAMPLE_RATE, 2, useR3 = true).also {
+                slot.stretcher = it
             }
-            val fed = slot.ringBuffer.read(feedScratch, 0, wantFrames)
-            if (fed <= 0) {
-                if (slot.ringBuffer.eosSignaled) {
-                    rb.process(feedScratch, 0, 0, isFinal = true)
-                    val tail = rb.retrieve(out, collected, wantFrames - collected)
-                    if (tail > 0) collected += tail
+            if (!rb.isAvailable) {
+                val read = slot.ringBuffer.read(out, 0, wantFrames)
+                if (read in 1 until wantFrames) out.fill(0f, read * 2, wantFrames * 2)
+                return read
+            }
+
+            if (!slot.stretcherActive) {
+                rb.setTempoMultiplier(speed)
+                if (slot.stretcherNeedsPad) {
+                    var padLeft = rb.preferredStartPadFrames
+                    if (padLeft > 0) {
+                        feedScratch.fill(0f)
+                        val chunkMax = feedScratch.size / 2
+                        while (padLeft > 0) {
+                            val chunk = min(padLeft, chunkMax)
+                            rb.process(feedScratch, 0, chunk, isFinal = false)
+                            padLeft -= chunk
+                        }
+                    }
+                    slot.stretcherNeedsPad = false
                 }
-                break
+                if (slot.stretcherPendingTrimFrames > 0) {
+                    var trimLeft = slot.stretcherPendingTrimFrames
+                    var trimGuards = 0
+                    while (trimLeft > 0 && trimGuards < 24) {
+                        trimGuards++
+                        val toDrop = min(trimLeft, wantFrames)
+                        val dropped = rb.retrieve(out, 0, toDrop)
+                        if (dropped > 0) {
+                            trimLeft -= dropped
+                            continue
+                        }
+                        val fed = slot.ringBuffer.read(feedScratch, 0, wantFrames)
+                        if (fed <= 0) break
+                        rb.process(feedScratch, 0, fed, isFinal = false)
+                    }
+                    slot.stretcherPendingTrimFrames = trimLeft
+                    if (trimLeft > 0) {
+                        // Ring buffer temporarily dry mid-trim; keep trimming on the next block.
+                        return 0
+                    }
+                }
+                slot.stretcherActive = true
+            } else {
+                rb.setTempoMultiplier(speed)
             }
-            rb.process(feedScratch, 0, fed, isFinal = false)
-        }
 
-        if (!needsStretch && collected > 0) {
-            // Once back at 1.0x and stretcher drained cleanly, allow zero-overhead bypass next block
-            slot.stretcherActive = false
-            rb.reset()
-        }
+            var collected = 0
+            var guardIterations = 0
+            while (collected < wantFrames && guardIterations < 16) {
+                guardIterations++
+                val got = rb.retrieve(out, collected, wantFrames - collected)
+                if (got > 0) {
+                    collected += got
+                    if (collected >= wantFrames) break
+                }
+                val fed = slot.ringBuffer.readOrEos(feedScratch, 0, wantFrames)
+                if (fed <= 0) {
+                    if (fed == -1) {
+                        rb.process(feedScratch, 0, 0, isFinal = true)
+                        val tail = rb.retrieve(out, collected, wantFrames - collected)
+                        if (tail > 0) collected += tail
+                        if (tail == 0 && !needsStretch) {
+                            slot.stretcherActive = false
+                            rb.reset()
+                        }
+                    }
+                    break
+                }
+                rb.process(feedScratch, 0, fed, isFinal = false)
+            }
 
-        if (collected in 1 until wantFrames) {
-            out.fill(0f, collected * 2, wantFrames * 2)
+            if (collected in 1 until wantFrames) {
+                out.fill(0f, collected * 2, wantFrames * 2)
+            }
+            return collected
         }
-        return collected
     }
 
     /** Soft-knee limiter above 0.90 linear peak so summed loud masters never digitally clip. */
@@ -390,7 +482,13 @@ class AutomixMixer(
         var count = 0
         var f = 0
         while (f < frameCount) {
-            val s = ((interleaved[f * 2] + interleaved[f * 2 + 1]) * 0.5f).coerceIn(-1f, 1f)
+            val endF = min(frameCount, f + step)
+            var avgS = 0f
+            val n = endF - f
+            for (k in f until endF) {
+                avgS += (interleaved[k * 2] + interleaved[k * 2 + 1]) * 0.5f
+            }
+            val s = (avgS / n).coerceIn(-1f, 1f)
             lpSub1 += sA * (s - lpSub1)
             lpSub2 += sA * (lpSub1 - lpSub2)
             lpMid += mA * (s - lpMid)
@@ -402,7 +500,7 @@ class AutomixMixer(
             sumMidSq += midS * midS
             sumHighSq += highS * highS
             count++
-            f += step
+            f = endF
         }
         if (count == 0) return
         val inv = 1f / count

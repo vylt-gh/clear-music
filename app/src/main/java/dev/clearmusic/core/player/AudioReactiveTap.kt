@@ -62,50 +62,48 @@ object AudioReactiveState {
 
     /** Writes `[bass, mid, treble, rms, beat]` at `(nowMs - delayMs)` into [out] (length >= 5). */
     fun sampleDelayed(nowMs: Long, delayMs: Long = DEFAULT_SYNC_DELAY_MS, out: FloatArray): Boolean {
-        val s1 = seq
-        if ((s1 and 1) != 0) {
-            out[0] = 0f; out[1] = 0f; out[2] = 0f; out[3] = 0f; out[4] = 0f
-            return false
-        }
-        val latest = lastUpdateMs
-        if (latest == 0L || nowMs - latest > 1_200L) {
-            out[0] = 0f; out[1] = 0f; out[2] = 0f; out[3] = 0f; out[4] = 0f
-            return false
-        }
-        val target = nowMs - delayMs
-        val head = (writeIdx - 1) and MASK
-        var bestIdx = head
-        var bestDiff = Long.MAX_VALUE
-
-        for (step in 0 until CAP) {
-            val idx = (head - step) and MASK
-            val ts = timeMs[idx]
-            if (ts == 0L) break
-            val diff = ts - target
-            val absDiff = if (diff >= 0L) diff else -diff
-            if (absDiff < bestDiff) {
-                bestDiff = absDiff
-                bestIdx = idx
+        repeat(2) {
+            val s1 = seq
+            if ((s1 and 1) != 0) return@repeat
+            val latest = lastUpdateMs
+            if (latest == 0L || nowMs - latest > 1_200L) {
+                out[0] = 0f; out[1] = 0f; out[2] = 0f; out[3] = 0f; out[4] = 0f
+                return false
             }
-            if (ts <= target) break
-        }
+            val target = nowMs - delayMs
+            val head = (writeIdx - 1) and MASK
+            var bestIdx = head
+            var bestDiff = Long.MAX_VALUE
 
-        // If the buffer hasn't warmed up yet or target is way past the window, return silence gracefully
-        if (bestDiff > 600L) {
-            out[0] = 0f; out[1] = 0f; out[2] = 0f; out[3] = 0f; out[4] = 0f
-            return false
+            for (step in 0 until CAP) {
+                val idx = (head - step) and MASK
+                val ts = timeMs[idx]
+                if (ts == 0L) break
+                val diff = ts - target
+                val absDiff = if (diff >= 0L) diff else -diff
+                if (absDiff < bestDiff) {
+                    bestDiff = absDiff
+                    bestIdx = idx
+                }
+                if (ts <= target) break
+            }
+
+            if (bestDiff > 600L) {
+                out[0] = 0f; out[1] = 0f; out[2] = 0f; out[3] = 0f; out[4] = 0f
+                return false
+            }
+            val b = bassBuf[bestIdx]
+            val m = midBuf[bestIdx]
+            val t = trebleBuf[bestIdx]
+            val r = rmsBuf[bestIdx]
+            val bt = beatBuf[bestIdx]
+            if (seq == s1) {
+                out[0] = b; out[1] = m; out[2] = t; out[3] = r; out[4] = bt
+                return true
+            }
         }
-        val b = bassBuf[bestIdx]
-        val m = midBuf[bestIdx]
-        val t = trebleBuf[bestIdx]
-        val r = rmsBuf[bestIdx]
-        val bt = beatBuf[bestIdx]
-        if (seq != s1) {
-            out[0] = 0f; out[1] = 0f; out[2] = 0f; out[3] = 0f; out[4] = 0f
-            return false
-        }
-        out[0] = b; out[1] = m; out[2] = t; out[3] = r; out[4] = bt
-        return true
+        out[0] = 0f; out[1] = 0f; out[2] = 0f; out[3] = 0f; out[4] = 0f
+        return false
     }
 
     fun reset() {
@@ -166,6 +164,7 @@ class AudioReactiveProcessor : BaseAudioProcessor() {
         val frameCount = remaining / frameSize
 
         // Copy samples untouched to output buffer
+        inputBuffer.order(java.nio.ByteOrder.LITTLE_ENDIAN)
         val out = replaceOutputBuffer(remaining)
         val readPos = inputBuffer.position()
         out.put(inputBuffer)

@@ -72,6 +72,7 @@ import dev.clearmusic.core.data.LyricLine
 import dev.clearmusic.core.data.LyricsDoc
 import dev.clearmusic.core.theme.SfProDisplayFontFamily
 import dev.clearmusic.feature.common.BOTTOM_PILL_CLEARANCE
+import dev.clearmusic.feature.common.topEdgeFade
 import dev.clearmusic.feature.common.StatusBarGradientScrim
 import kotlin.math.abs
 import kotlin.math.sin
@@ -115,11 +116,11 @@ fun rememberSmoothPositionMs(
             clockMs += dtMs
 
             if (polled != lastObservedPolled) {
-                val polledMovedBackward = polled < lastObservedPolled
+                val polledMovedBackward = polled < lastObservedPolled - 250L
                 lastObservedPolled = polled
                 val drift = polled - clockMs
                 if (abs(drift) > 900.0 || polledMovedBackward) {
-                    // Genuine seek (including small backward seeks), track change, or stall -> snap immediately
+                    // Genuine seek, track change, or stall -> snap immediately
                     clockMs = polled.toDouble()
                 } else if (drift > 0.0) {
                     // Polled clock is ahead -> gently catch up
@@ -359,9 +360,15 @@ fun LyricsScreen(
     }
     LaunchedEffect(activeIndex, lyrics?.version) {
         val doc = lyrics ?: return@LaunchedEffect
-        if (!doc.synced || timeline.isEmpty()) return@LaunchedEffect
-        val targetIdx = if (activeIndex in timeline.indices) activeIndex else 0
         val isInitialForTrack = alignedVersion != doc.version
+        if (!doc.synced || timeline.isEmpty()) {
+            if (isInitialForTrack) {
+                alignedVersion = doc.version
+                resolvedListState.scrollToItem(0, 0)
+            }
+            return@LaunchedEffect
+        }
+        val targetIdx = if (activeIndex in timeline.indices) activeIndex else 0
         alignedVersion = doc.version
         if (!isInitialForTrack) {
             // Pause auto-scroll ONLY during/after genuine user drags (never on programmatic animateScrollBy)
@@ -447,7 +454,11 @@ fun LyricsScreen(
                     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
                     LazyColumn(
                         state = resolvedListState,
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .let { base ->
+                                if (!lyrics.synced) base.topEdgeFade(headerBottom = statusTop + 60.dp) else base
+                            },
                         contentPadding = PaddingValues(
                             start = 28.dp,
                             end = 28.dp,

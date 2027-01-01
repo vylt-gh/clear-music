@@ -24,6 +24,11 @@ object FolderUriResolver {
         }
 
         val authority = treeUri.authority.orEmpty()
+        if (authority == "com.android.providers.downloads.documents" && docId == "downloads") {
+            @Suppress("DEPRECATION")
+            val dl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).absolutePath
+            return LibraryFilter.normalizeFolder(dl).ifEmpty { null }
+        }
         if (authority != "com.android.externalstorage.documents") {
             return null
         }

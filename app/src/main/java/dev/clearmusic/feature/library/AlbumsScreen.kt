@@ -96,6 +96,8 @@ fun AlbumsScreen(
     onPlayNext: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
 ) {
+    var sortSheetOpen by remember { mutableStateOf(false) }
+    val gridState = rememberLazyGridState()
     if (selectedAlbum != null) {
         AlbumDetailScreen(
             album = selectedAlbum,
@@ -110,9 +112,6 @@ fun AlbumsScreen(
         )
         return
     }
-
-    var sortSheetOpen by remember { mutableStateOf(false) }
-    val gridState = rememberLazyGridState()
     val sortKey = sortOrder to sortDirection
     var prevSortKey by remember { mutableStateOf(sortKey) }
     var pendingScrollToTop by remember { mutableStateOf(false) }

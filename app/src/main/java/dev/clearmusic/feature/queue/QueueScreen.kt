@@ -149,7 +149,7 @@ fun QueueScreen(
                         IconButton(
                             onClick = { onMoveItem(index, index - 1) },
                             enabled = index > 0,
-                            modifier = Modifier.size(34.dp),
+                            modifier = Modifier.size(44.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.KeyboardArrowUp,
@@ -161,7 +161,7 @@ fun QueueScreen(
                         IconButton(
                             onClick = { onMoveItem(index, index + 1) },
                             enabled = index < queueTracks.lastIndex,
-                            modifier = Modifier.size(34.dp),
+                            modifier = Modifier.size(44.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.KeyboardArrowDown,
@@ -172,7 +172,7 @@ fun QueueScreen(
                         }
                         IconButton(
                             onClick = { onRemoveIndex(index) },
-                            modifier = Modifier.size(34.dp),
+                            modifier = Modifier.size(44.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,

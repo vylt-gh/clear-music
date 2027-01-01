@@ -325,8 +325,19 @@ private fun ClearMusicRoot(
     var automixCacheBytes by remember { mutableStateOf(0L) }
 
     var activeTab by remember { mutableStateOf(MusicTab.TRACKS) }
-    LaunchedEffect(activeTab == MusicTab.SETTINGS, automixCacheRefresh, automixUiState.libraryProgressDone, automixUiState.activePlan?.fromTrackId) {
+    LaunchedEffect(activeTab == MusicTab.SETTINGS, automixCacheRefresh, automixUiState.libraryAnalyzing) {
         if (activeTab == MusicTab.SETTINGS) {
+            val (cnt, bytes) = withContext(Dispatchers.IO) {
+                app.automixCoordinator.analyzer.cache.cachedTrackCount() to
+                    app.automixCoordinator.analyzer.cache.cacheSizeBytes()
+            }
+            automixCachedTracks = cnt
+            automixCacheBytes = bytes
+        }
+    }
+    LaunchedEffect(activeTab == MusicTab.SETTINGS, automixUiState.cacheVersion) {
+        if (activeTab == MusicTab.SETTINGS) {
+            kotlinx.coroutines.delay(900L)
             val (cnt, bytes) = withContext(Dispatchers.IO) {
                 app.automixCoordinator.analyzer.cache.cachedTrackCount() to
                     app.automixCoordinator.analyzer.cache.cacheSizeBytes()
@@ -376,6 +387,9 @@ private fun ClearMusicRoot(
 
     fun triggerAnimatedBack(target: BackTarget) {
         if (isSwipingBack || isProgrammaticBack) return
+        val startTab = activeTab
+        val startAlbumId = selectedAlbum?.id
+        val startArtistName = selectedArtist?.name
         val myToken = ++swipeToken
         isProgrammaticBack = true
         scope.launch {
@@ -388,11 +402,18 @@ private fun ClearMusicRoot(
                     targetValue = 1f,
                     animationSpec = tween(durationMillis = 140, easing = FastOutLinearInEasing),
                 )
-                commitBackTarget(target)
+                val sameContext = activeTab == startTab && when (target) {
+                    BackTarget.CloseAlbumDetail -> selectedAlbum?.id == startAlbumId
+                    BackTarget.CloseArtistDetail -> selectedArtist?.name == startArtistName
+                    is BackTarget.ToTab -> true
+                }
+                if (swipeToken == myToken && sameContext) {
+                    commitBackTarget(target)
+                }
             } finally {
+                isProgrammaticBack = false
                 if (swipeToken == myToken) {
                     isSwipingBack = false
-                    isProgrammaticBack = false
                     activeSwipeTarget = null
                     withContext(NonCancellable) { backProgress.snapTo(0f) }
                 }
@@ -442,6 +463,7 @@ private fun ClearMusicRoot(
 
     // Predictive swipe-away back gesture for all screens and detail views
     PredictiveBackHandler(enabled = !menuExpanded && !isProgrammaticBack && computedBackTarget != null) { progressFlow ->
+        if (isProgrammaticBack) return@PredictiveBackHandler
         val target = computedBackTarget ?: return@PredictiveBackHandler
         val myToken = ++swipeToken
         activeSwipeTarget = target
@@ -477,7 +499,12 @@ private fun ClearMusicRoot(
 
     val openSettingsFrom: (MusicTab) -> Unit = { from ->
         menuExpanded = false
-        settingsReturnTab = if (from == MusicTab.SETTINGS) MusicTab.TRACKS else from
+        settingsReturnTab = when {
+            from == MusicTab.SETTINGS -> settingsReturnTab
+            (from == MusicTab.NOW_PLAYING || from == MusicTab.LYRICS) &&
+                previousBrowseTab == MusicTab.SETTINGS -> settingsReturnTab
+            else -> from
+        }
         activeTab = MusicTab.SETTINGS
     }
 

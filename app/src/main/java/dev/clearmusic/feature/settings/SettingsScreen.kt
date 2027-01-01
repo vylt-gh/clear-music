@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -77,6 +78,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -380,10 +382,13 @@ fun SettingsScreen(
                             subtitle = if (vocalInstalled) {
                                 "Avoids overlapping lead vocals via Open-Unmix HQ"
                             } else {
-                                "Download Vocal Guard model below to enable"
+                                "Open AI models below to download Vocal Guard"
                             },
-                            checked = settings.automixVocalGuardEnabled,
-                            onCheckedChange = { enabled -> onUpdateSettings { it.copy(automixVocalGuardEnabled = enabled) } },
+                            checked = settings.automixVocalGuardEnabled && vocalInstalled,
+                            enabled = vocalInstalled,
+                            onCheckedChange = { enabled ->
+                                if (vocalInstalled) onUpdateSettings { it.copy(automixVocalGuardEnabled = enabled) }
+                            },
                         )
 
                         Spacer(modifier = Modifier.height(6.dp))
@@ -391,8 +396,8 @@ fun SettingsScreen(
                         Spacer(modifier = Modifier.height(6.dp))
                         SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                             val engines = listOf(
-                                AutomixBeatEngine.SMALL to "Small (2.1M · 15 MB)",
-                                AutomixBeatEngine.FAST to "Fast (20M · 83 MB)",
+                                AutomixBeatEngine.SMALL to "Small · 15 MB",
+                                AutomixBeatEngine.FAST to "Fast · 87 MB",
                             )
                             engines.forEachIndexed { idx, (engine, label) ->
                                 SegmentedButton(
@@ -407,7 +412,13 @@ fun SettingsScreen(
                                     ),
                                     icon = {},
                                 ) {
-                                    Text(label, fontSize = 12.5.sp, maxLines = 1, softWrap = false)
+                                    Text(
+                                        text = label,
+                                        fontSize = 12.5.sp,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                             }
                         }
@@ -417,11 +428,23 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
                         modifier = Modifier.padding(vertical = 8.dp),
                     )
+                    val selectedPack = if (settings.automixBeatEngine == AutomixBeatEngine.SMALL) {
+                        ModelPackId.BEAT_THIS_SMALL
+                    } else {
+                        ModelPackId.BEAT_THIS_FAST
+                    }
+                    val selectedSizeMb = selectedPack.totalSizeBytes / 1_000_000.0
+                    val activeDownload = automixModelStates.values.filterIsInstance<PackDownloadState.Downloading>().firstOrNull()
+                    val activeError = automixModelStates.values.filterIsInstance<PackDownloadState.Error>().firstOrNull()
                     val modelStatusSummary = when {
                         automixUiState.libraryAnalyzing ->
                             "Analyzing library (${automixUiState.libraryProgressDone}/${automixUiState.libraryProgressTotal})…"
-                        !beatInstalled -> "Download AI beat model (15.0 MB)"
-                        !selectedBeatInstalled -> "Download ${settings.automixBeatEngine.name.lowercase()} beat model below"
+                        activeDownload != null ->
+                            "Downloading models (${(activeDownload.progress * 100f).roundToInt()}%)…"
+                        activeError != null ->
+                            "Model download failed — tap to retry"
+                        !beatInstalled -> String.format(Locale.US, "Tap to download AI beat model (%.1f MB)", selectedSizeMb)
+                        !selectedBeatInstalled -> String.format(Locale.US, "Tap to download %s beat model (%.1f MB)", settings.automixBeatEngine.name.lowercase(), selectedSizeMb)
                         vocalInstalled -> "All models ready · $automixCachedTracks tracks cached"
                         else -> "Beat model ready · $automixCachedTracks tracks cached"
                     }
@@ -801,13 +824,21 @@ private fun LyricsPrioritySheet(
     val density = LocalDensity.current
     val rowHeightDp = 56.dp
     val rowGapDp = 6.dp
-    val rowStepPx = with(density) { (rowHeightDp + rowGapDp).toPx() }
+    val defaultRowHeightPx = with(density) { rowHeightDp.toPx() }
+    val rowGapPx = with(density) { rowGapDp.toPx() }
+    var measuredRowHeightPx by remember { mutableIntStateOf(0) }
+    val rowStepPx = (if (measuredRowHeightPx > 0) measuredRowHeightPx.toFloat() else defaultRowHeightPx) + rowGapPx
 
-    val draftOrder = remember { mutableStateListOf<LyricsSource>() }
+    val draftOrder = remember {
+        mutableStateListOf<LyricsSource>().apply {
+            addAll(LyricsSource.normalizeOrder(currentOrder))
+        }
+    }
     var draggedSource by remember { mutableStateOf<LyricsSource?>(null) }
+    var preDragOrder by remember { mutableStateOf<List<LyricsSource>>(emptyList()) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
 
-    LaunchedEffect(currentOrder) {
+    LaunchedEffect(currentOrder, draggedSource) {
         if (draggedSource == null) {
             val normalized = LyricsSource.normalizeOrder(currentOrder)
             if (draftOrder.toList() != normalized) {
@@ -891,7 +922,8 @@ private fun LyricsPrioritySheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(rowHeightDp)
+                                .heightIn(min = rowHeightDp)
+                                .onSizeChanged { if (it.height > 0 && it.height != measuredRowHeightPx) measuredRowHeightPx = it.height }
                                 .zIndex(if (isDragging) 1f else 0f)
                                 .graphicsLayer {
                                     translationY = if (isDragging) dragOffsetY else 0f
@@ -908,48 +940,75 @@ private fun LyricsPrioritySheet(
                             Box(
                                 modifier = Modifier
                                     .size(44.dp)
-                                    .pointerInput(source) {
-                                        detectDragGestures(
-                                            onDragStart = {
-                                                draggedSource = source
-                                                dragOffsetY = 0f
-                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            },
-                                            onDragEnd = {
-                                                val committed = draftOrder.toList()
-                                                draggedSource = null
-                                                dragOffsetY = 0f
-                                                onOrderChange(committed)
-                                            },
-                                            onDragCancel = {
-                                                val committed = draftOrder.toList()
-                                                draggedSource = null
-                                                dragOffsetY = 0f
-                                                onOrderChange(committed)
-                                            },
-                                            onDrag = { change, dragAmount ->
-                                                change.consume()
-                                                dragOffsetY += dragAmount.y
-                                                var curIdx = draftOrder.indexOf(source)
-                                                if (curIdx < 0) return@detectDragGestures
-                                                while (dragOffsetY > rowStepPx * 0.5f && curIdx < draftOrder.lastIndex) {
-                                                    val next = draftOrder[curIdx + 1]
-                                                    draftOrder[curIdx + 1] = source
-                                                    draftOrder[curIdx] = next
-                                                    curIdx += 1
-                                                    dragOffsetY -= rowStepPx
-                                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    .pointerInput(source, rowStepPx) {
+                                        var ownsDrag = false
+                                        try {
+                                            detectDragGestures(
+                                                onDragStart = {
+                                                    if (draggedSource != null) return@detectDragGestures
+                                                    ownsDrag = true
+                                                    preDragOrder = draftOrder.toList()
+                                                    draggedSource = source
+                                                    dragOffsetY = 0f
+                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                },
+                                                onDragEnd = {
+                                                    if (!ownsDrag) return@detectDragGestures
+                                                    ownsDrag = false
+                                                    val committed = draftOrder.toList()
+                                                    draggedSource = null
+                                                    preDragOrder = emptyList()
+                                                    dragOffsetY = 0f
+                                                    onOrderChange(committed)
+                                                },
+                                                onDragCancel = {
+                                                    if (!ownsDrag) return@detectDragGestures
+                                                    ownsDrag = false
+                                                    if (preDragOrder.isNotEmpty()) {
+                                                        draftOrder.clear()
+                                                        draftOrder.addAll(preDragOrder)
+                                                    }
+                                                    draggedSource = null
+                                                    preDragOrder = emptyList()
+                                                    dragOffsetY = 0f
+                                                },
+                                                onDrag = { change, dragAmount ->
+                                                    if (!ownsDrag || draggedSource != source) return@detectDragGestures
+                                                    change.consume()
+                                                    dragOffsetY += dragAmount.y
+                                                    var curIdx = draftOrder.indexOf(source)
+                                                    if (curIdx < 0) return@detectDragGestures
+                                                    while (dragOffsetY > rowStepPx * 0.5f && curIdx < draftOrder.lastIndex) {
+                                                        val next = draftOrder[curIdx + 1]
+                                                        draftOrder[curIdx + 1] = source
+                                                        draftOrder[curIdx] = next
+                                                        curIdx += 1
+                                                        dragOffsetY -= rowStepPx
+                                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    }
+                                                    while (dragOffsetY < -rowStepPx * 0.5f && curIdx > 0) {
+                                                        val prev = draftOrder[curIdx - 1]
+                                                        draftOrder[curIdx - 1] = source
+                                                        draftOrder[curIdx] = prev
+                                                        curIdx -= 1
+                                                        dragOffsetY += rowStepPx
+                                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    }
+                                                    if (curIdx == 0) dragOffsetY = dragOffsetY.coerceAtLeast(-rowStepPx * 0.2f)
+                                                    if (curIdx == draftOrder.lastIndex) dragOffsetY = dragOffsetY.coerceAtMost(rowStepPx * 0.2f)
+                                                },
+                                            )
+                                        } finally {
+                                            if (ownsDrag && draggedSource == source) {
+                                                if (preDragOrder.isNotEmpty()) {
+                                                    draftOrder.clear()
+                                                    draftOrder.addAll(preDragOrder)
                                                 }
-                                                while (dragOffsetY < -rowStepPx * 0.5f && curIdx > 0) {
-                                                    val prev = draftOrder[curIdx - 1]
-                                                    draftOrder[curIdx - 1] = source
-                                                    draftOrder[curIdx] = prev
-                                                    curIdx -= 1
-                                                    dragOffsetY += rowStepPx
-                                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                }
-                                            },
-                                        )
+                                                draggedSource = null
+                                                preDragOrder = emptyList()
+                                                dragOffsetY = 0f
+                                            }
+                                        }
                                     },
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -1039,7 +1098,7 @@ private fun AutomixModelsSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val anyMissing = listOf(ModelPackId.BEAT_THIS_SMALL, ModelPackId.VOCAL_GUARD_UMX)
-        .any { modelStates[it] !is PackDownloadState.Installed }
+        .any { modelStates[it] !is PackDownloadState.Installed && modelStates[it] !is PackDownloadState.Downloading }
     val beatInstalled = modelStates[ModelPackId.BEAT_THIS_SMALL] is PackDownloadState.Installed ||
         modelStates[ModelPackId.BEAT_THIS_FAST] is PackDownloadState.Installed
 
@@ -1124,7 +1183,10 @@ private fun AutomixModelsSheet(
                                     }
                                 }
                                 PackDownloadState.Installed -> {
-                                    IconButton(onClick = { onDeletePack(pack) }) {
+                                    IconButton(
+                                        onClick = { onDeletePack(pack) },
+                                        enabled = !automixUiState.libraryAnalyzing,
+                                    ) {
                                         Icon(
                                             imageVector = Icons.Rounded.DeleteOutline,
                                             contentDescription = "Delete ${pack.title}",
@@ -1148,8 +1210,8 @@ private fun AutomixModelsSheet(
                                     modifier = Modifier.fillMaxWidth(),
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
-                                val doneMb = state.bytesDone / (1024.0 * 1024.0)
-                                val totMb = state.bytesTotal / (1024.0 * 1024.0)
+                                val doneMb = state.bytesDone / 1_000_000.0
+                                val totMb = state.bytesTotal / 1_000_000.0
                                 Text(
                                     text = String.format(Locale.US, "%.1f / %.1f MB", doneMb, totMb),
                                     fontSize = 11.5.sp,
@@ -1185,13 +1247,17 @@ private fun AutomixModelsSheet(
 
             Text("Library analysis cache", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             Spacer(modifier = Modifier.height(4.dp))
-            val cacheMb = cacheBytes / (1024.0 * 1024.0)
+            val cacheMb = cacheBytes / 1_000_000.0
+            val countText = if (cachedTracks <= totalTrackCount) {
+                "$cachedTracks of $totalTrackCount tracks analyzed"
+            } else {
+                "$cachedTracks tracks cached ($totalTrackCount in library)"
+            }
             Text(
                 text = String.format(
                     Locale.US,
-                    "%d of %d tracks analyzed (%.2f MB). Upcoming tracks analyze automatically; pre-analyzing makes shuffle instant.",
-                    cachedTracks,
-                    totalTrackCount,
+                    "%s (%.2f MB). Upcoming tracks analyze automatically; pre-analyzing makes shuffle instant.",
+                    countText,
                     cacheMb,
                 ),
                 fontSize = 12.5.sp,
@@ -1224,7 +1290,7 @@ private fun AutomixModelsSheet(
             ) {
                 FilledTonalButton(
                     onClick = if (automixUiState.libraryAnalyzing) onCancelAnalyzeLibrary else onAnalyzeLibrary,
-                    enabled = beatInstalled && totalTrackCount > 0,
+                    enabled = automixUiState.libraryAnalyzing || (beatInstalled && totalTrackCount > 0),
                     modifier = Modifier.weight(1f),
                 ) {
                     Text(if (automixUiState.libraryAnalyzing) "Stop" else "Analyze library")
@@ -1270,6 +1336,7 @@ private fun ToggleRow(
     title: String,
     subtitle: String?,
     checked: Boolean,
+    enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     Row(
@@ -1278,9 +1345,11 @@ private fun ToggleRow(
             .clip(RoundedCornerShape(12.dp))
             .toggleable(
                 value = checked,
+                enabled = enabled,
                 role = Role.Switch,
                 onValueChange = onCheckedChange,
             )
+            .alpha(if (enabled) 1f else 0.55f)
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1296,6 +1365,6 @@ private fun ToggleRow(
                 )
             }
         }
-        Switch(checked = checked, onCheckedChange = null)
+        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
     }
 }

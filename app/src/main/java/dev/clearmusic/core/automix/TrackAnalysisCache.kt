@@ -1,5 +1,6 @@
 package dev.clearmusic.core.automix
 
+import android.util.Log
 import dev.clearmusic.core.data.AtomicJsonFile
 import org.json.JSONArray
 import org.json.JSONObject
@@ -35,6 +36,8 @@ class TrackAnalysisCache(private val cacheDir: File) {
         val file = fileFor(analysis.trackId)
         runCatching {
             AtomicJsonFile.write(file, encode(analysis).toString())
+        }.onFailure { err ->
+            Log.w("ClearMusicCache", "Failed to write analysis cache for track ${analysis.trackId}", err)
         }
     }
 
@@ -49,7 +52,9 @@ class TrackAnalysisCache(private val cacheDir: File) {
     }
 
     fun clear() {
-        cacheDir.listFiles()?.forEach { it.delete() }
+        cacheDir.listFiles()?.forEach { f ->
+            if (f.isFile) f.delete()
+        }
     }
 
     private fun fileFor(trackId: Long): File = File(cacheDir, "track_$trackId.json")

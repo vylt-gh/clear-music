@@ -35,6 +35,15 @@ object EmbeddedLyricsReader {
             return parseFlacVorbisCommentsStream(buffered)
         }
 
+        // ID3v2 stream ("ID3"): stream-skip multi-megabyte APIC covers so USLT/SYLT lyrics
+        // (or a following fLaC header) are still found without buffering the entire file.
+        if (sig[0] == 'I'.code.toByte() &&
+            sig[1] == 'D'.code.toByte() &&
+            sig[2] == '3'.code.toByte()
+        ) {
+            return parseId3v2LyricsStream(buffered, sig)
+        }
+
         buffered.reset()
         val headerBytes = readAtMost(buffered, MAX_HEADER_BYTES)
         if (headerBytes.size < 12) return null
@@ -132,7 +141,7 @@ object EmbeddedLyricsReader {
         val packet = ByteArrayOutputStream(1024)
         var pos = 0
         var pageCount = 0
-        while (pos + 27 <= bytes.size && pageCount < 8) {
+        while (pos + 27 <= bytes.size && pageCount < 32) {
             if (bytes[pos] != 'O'.code.toByte() ||
                 bytes[pos + 1] != 'g'.code.toByte() ||
                 bytes[pos + 2] != 'g'.code.toByte() ||
@@ -247,6 +256,7 @@ object EmbeddedLyricsReader {
             } else {
                 (readBigEndianInt(bodyBytes, pos).toLong() and 0xFFFFFFFFL) + 4L
             }
+            if (majorVersion == 4 && rawExtSize < 4L) return null
             if (rawExtSize < 0L || pos + rawExtSize > bodyEnd) return null
             pos += rawExtSize.toInt()
         }
@@ -421,6 +431,113 @@ object EmbeddedLyricsReader {
             3 -> String(bytes, start, len, Charsets.UTF_8)
             else -> String(bytes, start, len, Charsets.UTF_8)
         }
+    }
+
+    private fun parseId3v2LyricsStream(stream: InputStream, first4: ByteArray): String? {
+        val rest6 = ByteArray(6)
+        if (readFullyOrLess(stream, rest6, 0, 6) < 6) return null
+        val header = ByteArray(10)
+        System.arraycopy(first4, 0, header, 0, 4)
+        System.arraycopy(rest6, 0, header, 4, 6)
+        val majorVersion = header[3].toInt() and 0xFF
+        if (majorVersion !in 3..4) return null
+        val flags = header[5].toInt() and 0xFF
+        val tagBodySize = readSyncsafeInt(header, 6).toLong()
+        if (tagBodySize <= 0L || tagBodySize > MAX_STREAM_SCAN_BYTES) return null
+
+        // Whole-tag unsync in ID3v2.3 is rare and small; fall back to bounded byte buffer
+        if (majorVersion == 3 && (flags and 0x80) != 0) {
+            if (tagBodySize > MAX_COMMENT_BLOCK_BYTES) return null
+            val body = ByteArray(tagBodySize.toInt())
+            val got = readFullyOrLess(stream, body, 0, body.size)
+            val combined = ByteArray(10 + got)
+            System.arraycopy(header, 0, combined, 0, 10)
+            System.arraycopy(body, 0, combined, 10, got)
+            return parseId3v2Lyrics(combined)
+        }
+
+        var remaining = tagBodySize
+        // Skip extended header if present
+        if ((flags and 0x40) != 0 && remaining >= 4L) {
+            val extBuf = ByteArray(4)
+            if (readFullyOrLess(stream, extBuf, 0, 4) < 4) return null
+            remaining -= 4L
+            val extSkip = if (majorVersion == 4) {
+                readSyncsafeInt(extBuf, 0).toLong() - 4L
+            } else {
+                readBigEndianInt(extBuf, 0).toLong() and 0xFFFFFFFFL
+            }
+            if (extSkip < 0L || extSkip > remaining || !skipExact(stream, extSkip)) return null
+            remaining -= extSkip
+        }
+
+        val frameHdr = ByteArray(10)
+        var unsyncedFallback: String? = null
+        while (remaining >= 10L) {
+            if (readFullyOrLess(stream, frameHdr, 0, 10) < 10) return null
+            remaining -= 10L
+            if (frameHdr[0] == 0.toByte()) {
+                if (remaining > 0L && !skipExact(stream, remaining)) return unsyncedFallback
+                remaining = 0L
+                break
+            }
+            val frameId = String(frameHdr, 0, 4, Charsets.ISO_8859_1)
+            val frameSize = if (majorVersion == 4) {
+                readSyncsafeInt(frameHdr, 4).toLong()
+            } else {
+                readBigEndianInt(frameHdr, 4).toLong() and 0xFFFFFFFFL
+            }
+            if (frameSize <= 0L || frameSize > remaining) return unsyncedFallback
+            remaining -= frameSize
+
+            if ((frameId == "SYLT" || frameId == "USLT") && frameSize <= MAX_COMMENT_BLOCK_BYTES) {
+                val frameFlags2 = frameHdr[9].toInt() and 0xFF
+                val skipCompressedOrEncrypted = if (majorVersion == 4) {
+                    (frameFlags2 and 0x0C) != 0
+                } else {
+                    (frameFlags2 and 0xC0) != 0
+                }
+                if (skipCompressedOrEncrypted) {
+                    if (!skipExact(stream, frameSize)) return unsyncedFallback
+                    continue
+                }
+                val payload = ByteArray(frameSize.toInt())
+                if (readFullyOrLess(stream, payload, 0, payload.size) < payload.size) return unsyncedFallback
+                val needsUnsync = majorVersion == 4 && ((flags and 0x80) != 0 || (frameFlags2 and 0x02) != 0)
+                val hasGroupId = if (majorVersion == 4) (frameFlags2 and 0x40) != 0 else (frameFlags2 and 0x20) != 0
+                val hasDataLen = majorVersion == 4 && (frameFlags2 and 0x01) != 0
+                val decoded = if (needsUnsync) deUnsync(payload, 0, payload.size) else payload
+                var pStart = 0
+                if (hasDataLen) pStart += 4
+                if (hasGroupId) pStart += 1
+                if (pStart < decoded.size) {
+                    if (frameId == "SYLT") {
+                        parseSyltFrame(decoded, pStart, decoded.size)?.let { return it }
+                    } else {
+                        parseUsltFrame(decoded, pStart, decoded.size)?.let { text ->
+                            if (LyricsParser.parseLrc(text) != null) return text
+                            if (unsyncedFallback == null) unsyncedFallback = text
+                        }
+                    }
+                }
+            } else {
+                if (!skipExact(stream, frameSize)) return unsyncedFallback
+            }
+        }
+        if (unsyncedFallback != null) return unsyncedFallback
+
+        // If an ID3v2 footer exists (v2.4 flag 0x10), skip it before checking for trailing fLaC
+        if (majorVersion == 4 && (flags and 0x10) != 0 && !skipExact(stream, 10L)) return null
+        val next4 = ByteArray(4)
+        if (readFullyOrLess(stream, next4, 0, 4) == 4 &&
+            next4[0] == 'f'.code.toByte() &&
+            next4[1] == 'L'.code.toByte() &&
+            next4[2] == 'a'.code.toByte() &&
+            next4[3] == 'C'.code.toByte()
+        ) {
+            return parseFlacVorbisCommentsStream(stream)
+        }
+        return null
     }
 
     private fun readSyncsafeInt(bytes: ByteArray, offset: Int): Int =

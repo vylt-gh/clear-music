@@ -33,6 +33,8 @@ class TrackAnalyzer(
 
     fun isVocalModelReady(): Boolean = vocalAnalyzer.isReady()
 
+    fun activeAnalyzerId(beatEngine: AutomixBeatEngine): String = resolveAnalyzerId(beatEngine)
+
     suspend fun getOrAnalyze(
         track: Track,
         useVocalGuard: Boolean,
@@ -112,11 +114,8 @@ class TrackAnalyzer(
     ): TrackAnalysis? {
         val tStart = System.nanoTime()
         val dur = track.durationMs.coerceAtLeast(1L)
-        val singleWindow = dur <= SINGLE_WINDOW_THRESHOLD_MS
-
-        // Single-pass decode: when vocal guard is active, decode 44.1 kHz stereo ONCE per window
-        // and derive 22.05 kHz mono in memory instead of opening/seeking the file 4 times.
         val windowMs = if (analyzerId == FastBeatTrackerOnnx.SMALL_ANALYZER_ID) SMALL_WINDOW_MS else WINDOW_MS
+        val singleWindow = dur <= windowMs
         val decodeSr = if (wantVocal) VocalClashAnalyzer.SAMPLE_RATE else FastBeatTrackerOnnx.SAMPLE_RATE
         val introDecoded = decoder.decodeWindow(
             contentUri = track.contentUri,
@@ -140,7 +139,7 @@ class TrackAnalyzer(
                 durationMs = dur - outroStart,
                 targetSampleRate = decodeSr,
                 keepStereo = wantVocal,
-            ) ?: introDecoded
+            ) ?: return null
         }
         val tDecoded = System.nanoTime()
 
@@ -332,9 +331,8 @@ class TrackAnalyzer(
         private const val TAG = "ClearMusicAnalyzer"
         private const val LEGACY_MD_ANALYZER_ID = "md_beat_1"
         private const val DSP_ONLY_ANALYZER_ID = "dsp_only_1"
-        private const val SMALL_WINDOW_MS = 24_000L // Matches TransitionPlanner maxOverlapMs; ~36% faster O(T^2) attention
+        private const val SMALL_WINDOW_MS = 23_800L // Fits inside 1194 valid frames of small0 (1200 - 6 border)
         private const val WINDOW_MS = 29_800L // Single 1500-frame beat_this chunk
-        private const val SINGLE_WINDOW_THRESHOLD_MS = 50_000L
         private const val MIN_ANALYZE_DURATION_MS = 12_000L
     }
 }

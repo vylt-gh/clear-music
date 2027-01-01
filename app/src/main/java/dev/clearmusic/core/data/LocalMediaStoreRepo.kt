@@ -141,14 +141,17 @@ class LocalMediaStoreRepo(
     override fun tracksForAlbum(albumId: Long): List<Track> =
         _tracks.value
             .filter { it.albumId == albumId }
-            .sortedWith(compareBy<Track> { it.trackNumber }.thenBy { LibraryFilter.sortKey(it.title) })
+            .sortedWith(
+                compareBy<Track> { if (it.trackNumber > 0) it.trackNumber else Int.MAX_VALUE }
+                    .thenBy { LibraryFilter.sortKey(it.title) },
+            )
 
     override fun tracksForArtist(artistName: String): List<Track> =
         _tracks.value
             .filter { LibraryFilter.trackHasArtist(it, artistName) }
             .sortedWith(
                 compareBy<Track> { LibraryFilter.sortKey(it.album) }
-                    .thenBy { it.trackNumber }
+                    .thenBy { if (it.trackNumber > 0) it.trackNumber else Int.MAX_VALUE }
                     .thenBy { LibraryFilter.sortKey(it.title) },
             )
 
@@ -289,7 +292,11 @@ class LocalMediaStoreRepo(
 
                     val folderPath = when {
                         filePath.isNotBlank() -> File(filePath).parent.orEmpty()
-                        relPath.isNotBlank() -> relPath.trimEnd('/')
+                        relPath.isNotBlank() -> {
+                            @Suppress("DEPRECATION")
+                            val root = android.os.Environment.getExternalStorageDirectory().absolutePath.trimEnd('/')
+                            "$root/${relPath.trim('/')}"
+                        }
                         else -> ""
                     }
 

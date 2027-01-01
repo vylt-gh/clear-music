@@ -45,6 +45,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.flow.first
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -154,6 +155,8 @@ fun NowPlayingScreen(
                 val label = automixUiState.activePlan?.summary?.takeIf { it.isNotBlank() }?.let { "Mixing · $it" } ?: "Mixing"
                 Row(
                     modifier = Modifier
+                        .weight(1f, fill = false)
+                        .padding(horizontal = 8.dp)
                         .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f))
                         .padding(horizontal = 12.dp, vertical = 5.dp),
@@ -592,15 +595,13 @@ private fun NowPlayingSeekBar(
 
     val rawLivePos = positionMsState.value.coerceIn(0L, durationMs)
     LaunchedEffect(pendingSeekMs, trackId) {
-        if (pendingSeekMs == null) return@LaunchedEffect
-        kotlinx.coroutines.delay(1_500L)
-        pendingSeekMs = null
-    }
-    LaunchedEffect(rawLivePos, pendingSeekMs, trackId) {
         val target = pendingSeekMs ?: return@LaunchedEffect
-        if (kotlin.math.abs(rawLivePos - target) < 600L) {
-            pendingSeekMs = null
+        kotlinx.coroutines.withTimeoutOrNull(1_500L) {
+            androidx.compose.runtime.snapshotFlow { positionMsState.value }.first {
+                kotlin.math.abs(it - target) < 600L
+            }
         }
+        pendingSeekMs = null
     }
     val livePos = (pendingSeekMs ?: rawLivePos).coerceIn(0L, durationMs)
     val fraction = if (isDragging) dragFraction else (livePos.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
@@ -618,7 +619,8 @@ private fun NowPlayingSeekBar(
                 .pointerInput(trackId) {
                     detectTapGestures { offset ->
                         val dur = latestDurationMs.coerceAtLeast(1L)
-                        val next = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                        val w = size.width.toFloat().coerceAtLeast(1f)
+                        val next = (offset.x / w).coerceIn(0f, 1f)
                         val targetMs = (next * dur).toLong()
                         pendingSeekMs = targetMs
                         latestOnSeekTo(targetMs)
@@ -629,11 +631,13 @@ private fun NowPlayingSeekBar(
                         onDragStart = { offset ->
                             isDragging = true
                             pendingSeekMs = null
-                            dragFraction = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                            val w = size.width.toFloat().coerceAtLeast(1f)
+                            dragFraction = (offset.x / w).coerceIn(0f, 1f)
                         },
                         onHorizontalDrag = { change, _ ->
                             change.consume()
-                            dragFraction = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
+                            val w = size.width.toFloat().coerceAtLeast(1f)
+                            dragFraction = (change.position.x / w).coerceIn(0f, 1f)
                         },
                         onDragEnd = {
                             val dur = latestDurationMs.coerceAtLeast(1L)

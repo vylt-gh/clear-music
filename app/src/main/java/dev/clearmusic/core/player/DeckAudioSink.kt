@@ -41,11 +41,13 @@ class DeckAudioSink(
     private var audioAttributes = AudioAttributes.DEFAULT
     private var skipSilence = false
 
-    // Persistent resampling state across consecutive decoder buffers (click-free 44.1 -> 48 kHz)
+    // Persistent resampling + anti-alias state across consecutive decoder buffers
     private var resampPhase = 0.0
     private var prevL = 0f
     private var prevR = 0f
     private var hasPrevSample = false
+    private var aaLpL = 0f
+    private var aaLpR = 0f
 
     // Scratch buffers (reused on ExoPlayer's playback thread, zero per-buffer GC churn)
     private var inStereoScratch = FloatArray(16_384)
@@ -87,6 +89,8 @@ class DeckAudioSink(
         hasPrevSample = false
         prevL = 0f
         prevR = 0f
+        aaLpL = 0f
+        aaLpR = 0f
     }
 
     override fun getCurrentPositionUs(sourceEnded: Boolean): Long {
@@ -126,7 +130,11 @@ class DeckAudioSink(
         }
 
         val ratio = DeckPcmRingBuffer.SAMPLE_RATE.toDouble() / inputSampleRate.toDouble()
-        val estOutFrames = ceil(inFrames * ratio).toInt() + 4
+        val maxInFramesPerChunk = kotlin.math.max(
+            1,
+            kotlin.math.min(inFrames, ((DeckPcmRingBuffer.DEFAULT_CAPACITY_FRAMES / 2) / ratio).toInt()),
+        )
+        val estOutFrames = ceil(maxInFramesPerChunk * ratio).toInt() + ceil(ratio).toInt() + 4
         if (ringBuffer.availableToWrite() < estOutFrames) {
             // Non-blocking backpressure: ExoPlayer retries on next render cycle without freezing seek/pause
             return false
@@ -138,17 +146,62 @@ class DeckAudioSink(
             handledDiscontinuity = false
         }
 
-        // 1. Decode input PCM into interleaved stereo float32
-        if (inStereoScratch.size < inFrames * 2) {
-            inStereoScratch = FloatArray(inFrames * 2)
+        val chunkFrames = maxInFramesPerChunk
+
+        // 1. Decode input PCM into interleaved stereo float32 (with proper multi-channel downmix)
+        if (inStereoScratch.size < chunkFrames * 2) {
+            inStereoScratch = FloatArray(chunkFrames * 2)
         }
         val origOrder = buffer.order()
         buffer.order(ByteOrder.LITTLE_ENDIAN)
         val startPos = buffer.position()
-        for (f in 0 until inFrames) {
+        val needsAaFilter = inputSampleRate > DeckPcmRingBuffer.SAMPLE_RATE + 1_000
+        val aaAlpha = if (needsAaFilter) {
+            (1.0 - kotlin.math.exp(-2.0 * Math.PI * 20_000.0 / inputSampleRate.toDouble())).toFloat().coerceIn(0.05f, 0.95f)
+        } else {
+            1f
+        }
+        for (f in 0 until chunkFrames) {
             val fOff = startPos + f * frameBytes
-            val l = readSample(buffer, fOff, inputEncoding)
-            val r = if (inputChannels >= 2) readSample(buffer, fOff + bytesPerSample, inputEncoding) else l
+            var l: Float
+            var r: Float
+            when {
+                inputChannels == 1 -> {
+                    val m = readSample(buffer, fOff, inputEncoding)
+                    l = m; r = m
+                }
+                inputChannels == 2 -> {
+                    l = readSample(buffer, fOff, inputEncoding)
+                    r = readSample(buffer, fOff + bytesPerSample, inputEncoding)
+                }
+                else -> {
+                    // Downmix >2 channels cleanly (fold center/surrounds into L/R and normalize)
+                    val fl = readSample(buffer, fOff, inputEncoding)
+                    val fr = readSample(buffer, fOff + bytesPerSample, inputEncoding)
+                    var sumL = fl
+                    var sumR = fr
+                    for (c in 2 until inputChannels) {
+                        val s = readSample(buffer, fOff + c * bytesPerSample, inputEncoding) * 0.5f
+                        when {
+                            c == 2 || c == 3 -> { // Center / LFE equally folded into L & R
+                                sumL += s * 0.7f
+                                sumR += s * 0.7f
+                            }
+                            c % 2 == 0 -> sumL += s
+                            else -> sumR += s
+                        }
+                    }
+                    val norm = 1f / (1f + 0.35f * (inputChannels - 2))
+                    l = (sumL * norm).coerceIn(-1f, 1f)
+                    r = (sumR * norm).coerceIn(-1f, 1f)
+                }
+            }
+            if (needsAaFilter) {
+                aaLpL += aaAlpha * (l - aaLpL)
+                aaLpR += aaAlpha * (r - aaLpR)
+                l = aaLpL
+                r = aaLpR
+            }
             inStereoScratch[f * 2] = l
             inStereoScratch[f * 2 + 1] = r
         }
@@ -158,24 +211,22 @@ class DeckAudioSink(
         val outFrames: Int
         val outArray: FloatArray
         if (inputSampleRate == DeckPcmRingBuffer.SAMPLE_RATE) {
-            outFrames = inFrames
+            outFrames = chunkFrames
             outArray = inStereoScratch
         } else {
-            if (outStereoScratch.size < estOutFrames * 2) {
-                outStereoScratch = FloatArray(estOutFrames * 2)
+            val needOut = ceil(chunkFrames * ratio).toInt() + 8
+            if (outStereoScratch.size < needOut * 2) {
+                outStereoScratch = FloatArray(needOut * 2)
             }
-            outFrames = resampleStereoLinear(inStereoScratch, inFrames, outStereoScratch)
+            outFrames = resampleStereoLinear(inStereoScratch, chunkFrames, outStereoScratch)
             outArray = outStereoScratch
         }
 
         if (outFrames > 0) {
-            val written = ringBuffer.write(outArray, 0, outFrames)
-            if (written < outFrames) {
-                return false
-            }
+            ringBuffer.write(outArray, 0, outFrames)
         }
-        buffer.position(startPos + inFrames * frameBytes)
-        return true
+        buffer.position(startPos + chunkFrames * frameBytes)
+        return chunkFrames == inFrames
     }
 
     override fun playToEndOfStream() {
@@ -223,6 +274,8 @@ class DeckAudioSink(
         hasPrevSample = false
         prevL = 0f
         prevR = 0f
+        aaLpL = 0f
+        aaLpR = 0f
     }
 
     override fun reset() {

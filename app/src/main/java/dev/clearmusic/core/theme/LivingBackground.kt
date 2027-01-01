@@ -123,7 +123,7 @@ fun LivingBackground(
             )
         }
     } else {
-        remember(isDark, bg, primary, secondary, tertiary) {
+        remember(isDark, primary, secondary, tertiary) {
             buildContrastingOrbs(
                 raw = emptyList(),
                 fallbackPrimary = primary,

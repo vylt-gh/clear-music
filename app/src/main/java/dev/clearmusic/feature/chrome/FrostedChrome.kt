@@ -46,7 +46,8 @@ fun FrostedBlurBackdropLayer(
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current.density
-    val sigmaPx = ((blurAmount.coerceIn(0, 100) / 100f) * MAX_FROST_BLUR_SIGMA_DP + extraBlur * 8f) * density
+    val scaledExtra = if (blurAmount <= 0) 0f else extraBlur * (blurAmount.coerceIn(0, 100) / 100f)
+    val sigmaPx = ((blurAmount.coerceIn(0, 100) / 100f) * MAX_FROST_BLUR_SIGMA_DP + scaledExtra * 8f) * density
     val veilAlpha = ((if (isDark) 0.56f else 0.62f) + extraBlur * 0.12f).coerceIn(0f, 1f)
     val veilColor = tintColor.copy(alpha = veilAlpha)
     val rimColor = (if (isDark) Color.White else Color.Black).copy(alpha = if (isDark) 0.14f else 0.08f)

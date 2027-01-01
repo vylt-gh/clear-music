@@ -23,6 +23,7 @@ object RubberBandNative {
     @JvmStatic external fun nativeCreate(sampleRate: Int, channels: Int, useR3: Boolean): Long
     @JvmStatic external fun nativeGetEngineVersion(handle: Long): Int
     @JvmStatic external fun nativeGetStartDelay(handle: Long): Int
+    @JvmStatic external fun nativeGetPreferredStartPad(handle: Long): Int
     @JvmStatic external fun nativeSetTimeRatio(handle: Long, timeRatio: Double)
     @JvmStatic external fun nativeSetPitchScale(handle: Long, pitchScale: Double)
     @JvmStatic external fun nativeProcess(
@@ -63,6 +64,7 @@ class RubberBandStretcherHandle(
     val isAvailable: Boolean get() = handle != 0L
     val engineVersion: Int get() = if (handle != 0L) RubberBandNative.nativeGetEngineVersion(handle) else 0
     val startDelayFrames: Int get() = if (handle != 0L) RubberBandNative.nativeGetStartDelay(handle) else 0
+    val preferredStartPadFrames: Int get() = if (handle != 0L) RubberBandNative.nativeGetPreferredStartPad(handle) else 0
 
     private var lastTimeRatio: Double = 1.0
 

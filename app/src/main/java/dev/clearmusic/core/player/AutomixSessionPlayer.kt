@@ -62,7 +62,6 @@ class AutomixSessionPlayer(
                 Player.COMMAND_SEEK_TO_PREVIOUS,
                 Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
                 Player.COMMAND_SET_REPEAT_MODE,
-                Player.COMMAND_SET_SHUFFLE_MODE,
                 Player.COMMAND_SET_MEDIA_ITEM,
                 Player.COMMAND_CHANGE_MEDIA_ITEMS,
                 Player.COMMAND_GET_CURRENT_MEDIA_ITEM,
@@ -75,9 +74,9 @@ class AutomixSessionPlayer(
 
         val builder = State.Builder()
             .setAvailableCommands(commands)
-            .setPlayWhenReady(engine.playWhenReady, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+            .setPlayWhenReady(engine.playWhenReady, engine.lastPlayWhenReadyChangeReason)
             .setPlaybackState(engine.playbackState)
-            .setPlayerError(engine.playerError)
+            .setPlayerError(if (engine.playbackState == Player.STATE_IDLE) engine.playerError else null)
             .setRepeatMode(engine.repeatMode)
             .setShuffleModeEnabled(false)
             .setAudioAttributes(audioAttributes)

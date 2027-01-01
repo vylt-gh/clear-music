@@ -410,11 +410,12 @@ fun MusicChromeOverlay(
                                                 targetValue = targetX,
                                                 animationSpec = tween(durationMillis = 190, easing = settleEasing),
                                             )
-                                            if (goNext) latestOnNextTrack() else latestOnPreviousTrack()
-                                            // Wait briefly for Media3 StateFlow to publish the new track/index;
-                                            // MiniPlayerRow synchronously treats the transition frame as 0f.
-                                            withTimeoutOrNull(250L) {
-                                                snapshotFlow { latestTrackId to latestQueueIndex }.first { it != oldKey }
+                                            // Re-check key so an external auto-advance during the animation never double-skips
+                                            if ((latestTrackId to latestQueueIndex) == oldKey) {
+                                                if (goNext) latestOnNextTrack() else latestOnPreviousTrack()
+                                                withTimeoutOrNull(450L) {
+                                                    snapshotFlow { latestTrackId to latestQueueIndex }.first { it != oldKey }
+                                                }
                                             }
                                             contentSlidePx.snapTo(0f)
                                         } finally {
@@ -911,7 +912,7 @@ private fun TrackInfoCell(
     var artBitmap by remember(cacheKey) {
         mutableStateOf<ImageBitmap?>(cacheKey?.let { albumArtLoader.cachedImage(it) })
     }
-    LaunchedEffect(cacheKey) {
+    LaunchedEffect(cacheKey, track?.contentUri) {
         if (track == null || cacheKey == null) {
             artBitmap = null
         } else if (artBitmap == null) {
@@ -1006,7 +1007,7 @@ private fun NowPlayingPillRow(
     var artBitmap by remember(cacheKey) {
         mutableStateOf<ImageBitmap?>(cacheKey?.let { albumArtLoader.cachedImage(it) })
     }
-    LaunchedEffect(cacheKey) {
+    LaunchedEffect(cacheKey, nextTrack?.contentUri) {
         if (nextTrack == null || cacheKey == null) {
             artBitmap = null
         } else if (artBitmap == null) {
@@ -1235,28 +1236,25 @@ private fun OrganicQueueDrawerContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 342.dp)
-                    .let { base ->
-                        if (!needsEdgeFade) {
-                            base
-                        } else {
-                            base
-                                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                                .drawWithContent {
-                                    drawContent()
-                                    val h = size.height.coerceAtLeast(1f)
-                                    val fadePx = 28.dp.toPx()
-                                    val topStop = (fadePx / h).coerceIn(0f, 0.25f)
-                                    val botStop = (1f - fadePx / h).coerceIn(0.75f, 1f)
-                                    drawRect(
-                                        brush = Brush.verticalGradient(
-                                            0f to Color.Black.copy(alpha = 1f - topFadeState.value),
-                                            topStop to Color.Black,
-                                            botStop to Color.Black,
-                                            1f to Color.Black.copy(alpha = 1f - bottomFadeState.value),
-                                        ),
-                                        blendMode = BlendMode.DstIn,
-                                    )
-                                }
+                    .graphicsLayer {
+                        compositingStrategy = if (needsEdgeFade) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+                    }
+                    .drawWithContent {
+                        drawContent()
+                        if (needsEdgeFade) {
+                            val h = size.height.coerceAtLeast(1f)
+                            val fadePx = 28.dp.toPx()
+                            val topStop = (fadePx / h).coerceIn(0f, 0.25f)
+                            val botStop = (1f - fadePx / h).coerceIn(0.75f, 1f)
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    0f to Color.Black.copy(alpha = 1f - topFadeState.value),
+                                    topStop to Color.Black,
+                                    botStop to Color.Black,
+                                    1f to Color.Black.copy(alpha = 1f - bottomFadeState.value),
+                                ),
+                                blendMode = BlendMode.DstIn,
+                            )
                         }
                     },
             ) {

@@ -90,22 +90,23 @@ fun AlbumArtImage(
         albumArtLoader.cacheKeyFor(contentUri, albumArtUri, sizePx)
     }
     val initialCached = remember(cacheKey) { albumArtLoader.cachedImage(cacheKey) }
-    val knownMissing = remember(cacheKey) {
-        (contentUri.isBlank() && albumArtUri.isBlank()) || albumArtLoader.isKnownMissing(cacheKey)
+    val knownMissing = remember(contentUri, albumArtUri, sizePx) {
+        (contentUri.isBlank() && albumArtUri.isBlank()) ||
+            albumArtLoader.isKnownMissing(contentUri, albumArtUri, sizePx)
     }
 
     var bitmap by remember(cacheKey) { mutableStateOf(initialCached) }
-    var state by remember(cacheKey) {
+    var state by remember(cacheKey, contentUri, allowSlowFallback) {
         mutableStateOf(
             when {
-                initialCached != null -> ArtLoadState.LOADED
+                bitmap != null -> ArtLoadState.LOADED
                 knownMissing -> ArtLoadState.EMPTY
                 else -> ArtLoadState.LOADING
             },
         )
     }
 
-    LaunchedEffect(cacheKey) {
+    LaunchedEffect(cacheKey, contentUri, allowSlowFallback) {
         if (state != ArtLoadState.LOADING) return@LaunchedEffect
         if (deferForFling) {
             delay(32L)

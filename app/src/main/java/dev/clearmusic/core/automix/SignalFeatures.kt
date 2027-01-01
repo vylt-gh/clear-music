@@ -119,8 +119,10 @@ object SignalFeatures {
             val bins = nFft / 2 + 1
             for (b in 0 until bins) {
                 val mag = sqrt(re[b] * re[b] + im[b] * im[b])
-                val diff = mag - prevMag[b]
-                if (diff > 0f) flux += diff
+                if (f > 0) {
+                    val diff = mag - prevMag[b]
+                    if (diff > 0f) flux += diff
+                }
                 prevMag[b] = mag
             }
             fluxOut[f] = flux
@@ -148,7 +150,9 @@ object SignalFeatures {
         if (firstIdx < 0 || lastIdx < firstIdx) return fallbackStartMs to fallbackEndMs
         val start = envelope.startOffsetMs + firstIdx.toLong() * envelope.hopMs
         val end = envelope.startOffsetMs + (lastIdx + 1).toLong() * envelope.hopMs
-        return start.coerceIn(fallbackStartMs, fallbackEndMs) to end.coerceIn(start, fallbackEndMs)
+        val clampedStart = start.coerceIn(fallbackStartMs, fallbackEndMs)
+        val clampedEnd = end.coerceIn(clampedStart, fallbackEndMs)
+        return clampedStart to clampedEnd
     }
 
     /**
@@ -344,8 +348,11 @@ object SignalFeatures {
                 if (modeBar == 3 || modeBar == 4) beatsPerBar = modeBar
             }
         } else if (filled.size >= 8) {
-            // Synthesize downbeats every 4 beats anchored to first beat if none were detected
-            for (i in filled.indices step 4) {
+            // Synthesize downbeats every 4 beats preserving phase if 1 downbeat was detected
+            val anchorIdx = snappedDownbeats.firstOrNull()?.let { filled.indexOf(it).coerceAtLeast(0) } ?: 0
+            val phase = anchorIdx % 4
+            snappedDownbeats.clear()
+            for (i in phase until filled.size step 4) {
                 snappedDownbeats.add(filled[i])
             }
         }

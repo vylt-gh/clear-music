@@ -426,7 +426,12 @@ object VibrantColorExtractor {
                 preferLight = false,
             )
 
-            val secondary = hslColor(hue, (bgSat * 0.85f).coerceIn(0f, 1f), 0.36f)
+            val secondary = ensureMinContrast(
+                candidate = hslColor(hue, (bgSat * 0.85f).coerceIn(0f, 1f), 0.36f),
+                background = Color.White,
+                minRatio = 4.6,
+                preferLight = false,
+            )
             val onSecondary = Color.White
             val secondaryContainer = hslColor(hue, bgSat, 0.81f)
             val onSecondaryContainer = hslColor(hue, 0.42f, 0.14f)

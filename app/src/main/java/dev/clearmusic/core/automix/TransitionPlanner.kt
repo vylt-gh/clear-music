@@ -204,8 +204,8 @@ object TransitionPlanner {
         barMsA: Long,
         vocalGuardEnabled: Boolean,
     ): Pair<Long, Long> {
-        val outMin = max(from.durationMs - 28_000L, from.durationMs / 2L)
-        val outMax = (from.audibleEndMs - overlapMs).coerceAtLeast(outMin)
+        val outMax = max(0L, from.audibleEndMs - overlapMs)
+        val outMin = max(from.audibleEndMs - 28_000L, from.audibleStartMs).coerceAtMost(outMax)
 
         val outCandidates = from.outroGrid.downbeatTimesMs
             .filter { it in outMin..outMax }

@@ -102,6 +102,15 @@ Java_dev_clearmusic_core_player_RubberBandNative_nativeGetStartDelay(
     return static_cast<jint>(s->stretcher->getStartDelay());
 }
 
+JNIEXPORT jint JNICALL
+Java_dev_clearmusic_core_player_RubberBandNative_nativeGetPreferredStartPad(
+    JNIEnv*, jclass, jlong handle
+) {
+    auto* s = fromHandle(handle);
+    if (!s || !s->stretcher) return 0;
+    return static_cast<jint>(s->stretcher->getPreferredStartPad());
+}
+
 JNIEXPORT void JNICALL
 Java_dev_clearmusic_core_player_RubberBandNative_nativeSetTimeRatio(
     JNIEnv*, jclass, jlong handle, jdouble timeRatio
@@ -137,25 +146,38 @@ Java_dev_clearmusic_core_player_RubberBandNative_nativeProcess(
     jboolean isFinal
 ) {
     auto* s = fromHandle(handle);
-    if (!s || !s->stretcher || !inputInterleaved || inFrames < 0) return 0;
+    if (!s || !s->stretcher || !inputInterleaved || inOffsetFrames < 0 || inFrames < 0) return 0;
 
-    const int ch = s->channels;
-    const int safeFrames = std::min<int>(inFrames, static_cast<int>(kMaxScratchFrames));
-    if (safeFrames > 0) {
-        jfloat* raw = env->GetFloatArrayElements(inputInterleaved, nullptr);
-        if (!raw) return 0;
-        const int baseSample = inOffsetFrames * ch;
-        for (int f = 0; f < safeFrames; ++f) {
-            const int idx = baseSample + f * ch;
-            for (int c = 0; c < ch; ++c) {
-                float v = raw[idx + c];
-                s->inPlanar[c][f] = std::isfinite(v) ? v : 0.0f;
-            }
-        }
-        env->ReleaseFloatArrayElements(inputInterleaved, raw, JNI_ABORT);
+    const int64_t ch = static_cast<int64_t>(s->channels);
+    const int64_t arrLen = static_cast<int64_t>(env->GetArrayLength(inputInterleaved));
+    const int64_t safeFrames64 = std::min<int64_t>(inFrames, static_cast<int64_t>(kMaxScratchFrames));
+    const int64_t baseSample64 = static_cast<int64_t>(inOffsetFrames) * ch;
+    const int64_t endSample64 = baseSample64 + safeFrames64 * ch;
+    if (safeFrames64 > 0 && (baseSample64 < 0 || endSample64 > arrLen)) {
+        return 0;
     }
-    s->stretcher->process(s->inPtrs.data(), static_cast<size_t>(safeFrames), isFinal == JNI_TRUE);
-    return static_cast<jint>(s->stretcher->available());
+
+    const int safeFrames = static_cast<int>(safeFrames64);
+    try {
+        if (safeFrames > 0) {
+            jfloat* raw = env->GetFloatArrayElements(inputInterleaved, nullptr);
+            if (!raw) return 0;
+            const int baseSample = static_cast<int>(baseSample64);
+            for (int f = 0; f < safeFrames; ++f) {
+                const int idx = baseSample + f * static_cast<int>(ch);
+                for (int c = 0; c < s->channels; ++c) {
+                    float v = raw[idx + c];
+                    s->inPlanar[c][f] = std::isfinite(v) ? v : 0.0f;
+                }
+            }
+            env->ReleaseFloatArrayElements(inputInterleaved, raw, JNI_ABORT);
+        }
+        s->stretcher->process(s->inPtrs.data(), static_cast<size_t>(safeFrames), isFinal == JNI_TRUE);
+        return static_cast<jint>(s->stretcher->available());
+    } catch (...) {
+        LOGE("Exception in RubberBand nativeProcess");
+        return 0;
+    }
 }
 
 JNIEXPORT jint JNICALL
@@ -168,28 +190,45 @@ Java_dev_clearmusic_core_player_RubberBandNative_nativeRetrieve(
     jint maxOutFrames
 ) {
     auto* s = fromHandle(handle);
-    if (!s || !s->stretcher || !outputInterleaved || maxOutFrames <= 0) return 0;
+    if (!s || !s->stretcher || !outputInterleaved || outOffsetFrames < 0 || maxOutFrames <= 0) return 0;
 
-    const int avail = s->stretcher->available();
-    if (avail <= 0) return 0;
+    const int64_t ch = static_cast<int64_t>(s->channels);
+    const int64_t arrLen = static_cast<int64_t>(env->GetArrayLength(outputInterleaved));
+    const int64_t baseSample64 = static_cast<int64_t>(outOffsetFrames) * ch;
+    if (baseSample64 < 0 || baseSample64 >= arrLen) return 0;
+    const int64_t maxFitFrames = (arrLen - baseSample64) / ch;
 
-    const int toRead = std::min<int>({avail, maxOutFrames, static_cast<int>(kMaxScratchFrames)});
-    const size_t got = s->stretcher->retrieve(s->outPtrs.data(), static_cast<size_t>(toRead));
-    if (got == 0) return 0;
+    try {
+        const int avail = s->stretcher->available();
+        if (avail <= 0) return 0;
 
-    const int ch = s->channels;
-    jfloat* raw = env->GetFloatArrayElements(outputInterleaved, nullptr);
-    if (!raw) return 0;
-    const int baseSample = outOffsetFrames * ch;
-    for (size_t f = 0; f < got; ++f) {
-        const int idx = baseSample + static_cast<int>(f) * ch;
-        for (int c = 0; c < ch; ++c) {
-            float v = s->outPlanar[c][f];
-            raw[idx + c] = std::isfinite(v) ? v : 0.0f;
+        const int64_t toRead64 = std::min<int64_t>({
+            static_cast<int64_t>(avail),
+            static_cast<int64_t>(maxOutFrames),
+            maxFitFrames,
+            static_cast<int64_t>(kMaxScratchFrames),
+        });
+        if (toRead64 <= 0) return 0;
+
+        const size_t got = s->stretcher->retrieve(s->outPtrs.data(), static_cast<size_t>(toRead64));
+        if (got == 0) return 0;
+
+        jfloat* raw = env->GetFloatArrayElements(outputInterleaved, nullptr);
+        if (!raw) return 0;
+        const int baseSample = static_cast<int>(baseSample64);
+        for (size_t f = 0; f < got; ++f) {
+            const int idx = baseSample + static_cast<int>(f) * s->channels;
+            for (int c = 0; c < s->channels; ++c) {
+                float v = s->outPlanar[c][f];
+                raw[idx + c] = std::isfinite(v) ? v : 0.0f;
+            }
         }
+        env->ReleaseFloatArrayElements(outputInterleaved, raw, 0);
+        return static_cast<jint>(got);
+    } catch (...) {
+        LOGE("Exception in RubberBand nativeRetrieve");
+        return 0;
     }
-    env->ReleaseFloatArrayElements(outputInterleaved, raw, 0);
-    return static_cast<jint>(got);
 }
 
 JNIEXPORT void JNICALL

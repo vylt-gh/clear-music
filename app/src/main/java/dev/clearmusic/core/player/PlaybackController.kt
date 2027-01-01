@@ -303,6 +303,7 @@ class PlaybackController(
             return
         }
         if (mc.currentPosition > 3_500L) {
+            seekSuppressUntilMs = android.os.SystemClock.elapsedRealtime() + 800L
             mc.seekTo(0L)
             updatePositionSnapshot(0L, _durationMs.value)
         } else if (mc.hasPreviousMediaItem()) {
@@ -312,6 +313,7 @@ class PlaybackController(
             mc.seekTo(mc.mediaItemCount - 1, 0L)
             mc.play()
         } else {
+            seekSuppressUntilMs = android.os.SystemClock.elapsedRealtime() + 800L
             mc.seekTo(0L)
             updatePositionSnapshot(0L, _durationMs.value)
         }
@@ -344,6 +346,7 @@ class PlaybackController(
             mc.seekTo(mc.mediaItemCount - 1, 0L)
             mc.play()
         } else {
+            seekSuppressUntilMs = android.os.SystemClock.elapsedRealtime() + 800L
             mc.seekTo(0L)
             updatePositionSnapshot(0L, _durationMs.value)
         }
@@ -411,7 +414,7 @@ class PlaybackController(
         refreshDerivedTrackList(next)
         val mc = controller
         if (mc != null && mc.mediaItemCount > 0) {
-            val insertIdx = (mc.currentMediaItemIndex + 1).coerceIn(0, mc.mediaItemCount)
+            val insertIdx = (_queueState.value.currentIndex + 1).coerceIn(0, mc.mediaItemCount)
             mc.addMediaItem(insertIdx, track.toMediaItem())
         }
         persistCurrentPosition(currentPlaybackPosMs())

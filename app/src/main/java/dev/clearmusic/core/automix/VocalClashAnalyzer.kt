@@ -61,22 +61,23 @@ class VocalClashAnalyzer(
         val binLo = 17
         val binHi = 420
         val chStride = UMX_BINS * UMX_FRAMES
-        var maxScore = 1e-5f
+        var maxScore = MIN_VOCAL_NORM_FLOOR
         for (f in 0 until UMX_FRAMES) {
             var vSum = 0.0
             var mSum = 0.0
             for (b in binLo..binHi) {
                 val idx0 = b * UMX_FRAMES + f
                 val idx1 = chStride + idx0
-                val vm = (vocalMag[idx0] + vocalMag[idx1]) * 0.5
-                val mm = (mixMag[idx0] + mixMag[idx1]) * 0.5
-                vSum += vm * vm
-                mSum += mm * mm
+                val vmRaw = (vocalMag[idx0] + vocalMag[idx1]) * 0.5
+                val mmRaw = (mixMag[idx0] + mixMag[idx1]) * 0.5
+                if (vmRaw.isFinite()) vSum += vmRaw * vmRaw
+                if (mmRaw.isFinite()) mSum += mmRaw * mmRaw
             }
             val vRms = sqrt(vSum / (binHi - binLo + 1))
             val mRms = sqrt(mSum / (binHi - binLo + 1))
             val ratio = if (mRms > 1e-4) (vRms / (mRms + 1e-4)).coerceIn(0.0, 1.0) else 0.0
-            val score = (vRms * ratio).toFloat()
+            val rawScore = (vRms * ratio).toFloat()
+            val score = if (rawScore.isFinite()) rawScore else 0f
             rawVocalPerFrame[f] = score
             if (score > maxScore) maxScore = score
         }
@@ -88,9 +89,10 @@ class VocalClashAnalyzer(
         val normInv = 1f / maxScore
         for (f in 0 until validUmxFrames) {
             val frameMs = windowStartMs + (f * 1024L * 1000L) / SAMPLE_RATE
-            val bin = ((frameMs - targetEnvelope.startOffsetMs) / targetEnvelope.hopMs).toInt()
+            val bin = Math.floorDiv(frameMs - targetEnvelope.startOffsetMs, targetEnvelope.hopMs.toLong()).toInt()
             if (bin in out.indices) {
-                out[bin] += (rawVocalPerFrame[f] * normInv).coerceIn(0f, 1f)
+                val norm = rawVocalPerFrame[f] * normInv
+                out[bin] += if (norm.isFinite()) norm.coerceIn(0f, 1f) else 0f
                 counts[bin]++
             }
         }
@@ -136,5 +138,6 @@ class VocalClashAnalyzer(
         private const val UMX_BINS = 2049
         private const val UMX_FRAMES = 960
         private const val UMX_HOP = 1024
+        private const val MIN_VOCAL_NORM_FLOOR = 0.08f // Prevents quiet bleed/noise from normalizing to 1.0
     }
 }
