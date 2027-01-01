@@ -12,12 +12,10 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
-import dev.clearmusic.core.automix.AutomixCoordinator
 import dev.clearmusic.core.data.MusicRepository
 import dev.clearmusic.core.data.QueueState
 import dev.clearmusic.core.data.QueueStore
 import dev.clearmusic.core.data.RepeatMode
-import dev.clearmusic.core.data.SettingsStore
 import dev.clearmusic.core.data.Track
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -28,14 +26,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * UI-facing playback controller bridging [PlaybackService] (`MediaController`), [QueueState],
- * [QueueStore], and [AutomixCoordinator].
+ * UI-facing playback controller bridging [PlaybackService] (`MediaController`), [QueueState], and
+ * [QueueStore].
  *
  * High-frequency position/progress emissions live in dedicated [StateFlow]s so progress ticks
  * never trigger full-screen Compose recompositions.
@@ -44,8 +41,6 @@ class PlaybackController(
     private val context: Context,
     private val musicRepository: MusicRepository,
     private val queueStore: QueueStore,
-    private val settingsStore: SettingsStore,
-    private val automixCoordinator: AutomixCoordinator,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -159,25 +154,6 @@ class PlaybackController(
                 } else if (restoredFromDisk) {
                     reconcileQueueWithLibrary(allTracks)
                 }
-            }
-        }
-        scope.launch {
-            combine(
-                _queueState,
-                _queueTracks,
-                settingsStore.settings,
-                automixCoordinator.analyzer.modelManager.states,
-            ) { state, tracks, settings, _ ->
-                Triple(state, tracks, settings)
-            }.collect { (state, tracks, settings) ->
-                val cur = tracks.getOrNull(state.currentIndex)
-                val nextIdx = when {
-                    state.currentIndex + 1 < tracks.size -> state.currentIndex + 1
-                    state.repeatMode == RepeatMode.ALL && tracks.size > 1 -> 0
-                    else -> -1
-                }
-                val nextTrack = if (nextIdx in tracks.indices) tracks[nextIdx] else null
-                automixCoordinator.onQueueOrSettingsChanged(cur, nextTrack, state.repeatMode, settings)
             }
         }
     }

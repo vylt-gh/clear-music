@@ -1,5 +1,1 @@
 -keep class dev.clearmusic.core.data.** { *; }
--keep class dev.clearmusic.core.automix.** { *; }
--keep class dev.clearmusic.core.player.RubberBandNative { *; }
--keep class ai.onnxruntime.** { *; }
--dontwarn ai.onnxruntime.**

@@ -75,7 +75,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.clearmusic.core.automix.AutomixUiState
 import dev.clearmusic.core.data.AlbumArtLoader
 import dev.clearmusic.core.data.LyricsDoc
 import dev.clearmusic.core.data.RepeatMode
@@ -119,7 +118,6 @@ fun NowPlayingScreen(
     onSeekTo: (Long) -> Unit,
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
-    automixUiState: AutomixUiState = AutomixUiState(),
     previewListState: LazyListState? = null,
     sharedSmoothPosMsState: State<Long>? = null,
 ) {
@@ -150,34 +148,6 @@ fun NowPlayingScreen(
                     tint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.85f),
                     modifier = Modifier.size(28.dp),
                 )
-            }
-            if (automixUiState.isMixing) {
-                val label = automixUiState.activePlan?.summary?.takeIf { it.isNotBlank() }?.let { "Mixing · $it" } ?: "Mixing"
-                Row(
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .padding(horizontal = 8.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f))
-                        .padding(horizontal = 12.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary),
-                    )
-                    Text(
-                        text = label,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
             }
             IconButton(onClick = onOpenSettings) {
                 Icon(

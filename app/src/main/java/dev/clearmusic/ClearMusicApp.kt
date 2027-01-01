@@ -1,11 +1,6 @@
 package dev.clearmusic
 
 import android.app.Application
-import android.content.ComponentCallbacks2
-import dev.clearmusic.core.automix.AutomixCoordinator
-import dev.clearmusic.core.automix.AutomixModelManager
-import dev.clearmusic.core.automix.TrackAnalysisCache
-import dev.clearmusic.core.automix.TrackAnalyzer
 import dev.clearmusic.core.data.AlbumArtLoader
 import dev.clearmusic.core.data.LocalMediaStoreRepo
 import dev.clearmusic.core.data.LyricsRepository
@@ -13,15 +8,9 @@ import dev.clearmusic.core.data.MusicRepository
 import dev.clearmusic.core.data.QueueStore
 import dev.clearmusic.core.data.SettingsStore
 import dev.clearmusic.core.player.PlaybackController
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
 import java.io.File
 
 class ClearMusicApp : Application() {
-
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     lateinit var settingsStore: SettingsStore
         private set
@@ -33,10 +22,6 @@ class ClearMusicApp : Application() {
         private set
     lateinit var lyricsRepository: LyricsRepository
         private set
-    lateinit var automixModelManager: AutomixModelManager
-        private set
-    lateinit var automixCoordinator: AutomixCoordinator
-        private set
     lateinit var playbackController: PlaybackController
         private set
 
@@ -47,25 +32,22 @@ class ClearMusicApp : Application() {
         albumArtLoader = AlbumArtLoader(this)
         queueStore = QueueStore(File(filesDir, "queue_state.json"))
         lyricsRepository = LyricsRepository(this, settingsStore)
-        automixModelManager = AutomixModelManager(this)
-        val analysisCache = TrackAnalysisCache(File(filesDir, "automix/cache"))
-        val trackAnalyzer = TrackAnalyzer(this, automixModelManager, analysisCache)
-        automixCoordinator = AutomixCoordinator(trackAnalyzer, settingsStore)
+        cleanupLegacyAutomixFiles()
         playbackController = PlaybackController(
             context = this,
             musicRepository = musicRepository,
             queueStore = queueStore,
-            settingsStore = settingsStore,
-            automixCoordinator = automixCoordinator,
         )
     }
 
-    override fun onTrimMemory(level: Int) {
-        super.onTrimMemory(level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
-            appScope.launch {
-                automixCoordinator.releaseModels()
-            }
+    private fun cleanupLegacyAutomixFiles() {
+        val dir = File(filesDir, "automix")
+        if (!dir.exists()) return
+        Thread({
+            runCatching { dir.deleteRecursively() }
+        }, "clearmusic-automix-cleanup").apply {
+            isDaemon = true
+            start()
         }
     }
 }

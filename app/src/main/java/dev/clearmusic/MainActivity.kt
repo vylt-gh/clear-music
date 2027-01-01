@@ -318,34 +318,8 @@ private fun ClearMusicRoot(
     val durationMs by app.playbackController.durationMs.collectAsStateWithLifecycle()
     val positionMsState = app.playbackController.positionMs.collectAsStateWithLifecycle()
     val progressState = app.playbackController.progress.collectAsStateWithLifecycle()
-    val automixUiState by app.automixCoordinator.uiState.collectAsStateWithLifecycle()
-    val automixModelStates by app.automixModelManager.states.collectAsStateWithLifecycle()
-    var automixCacheRefresh by remember { mutableIntStateOf(0) }
-    var automixCachedTracks by remember { mutableIntStateOf(0) }
-    var automixCacheBytes by remember { mutableStateOf(0L) }
 
     var activeTab by remember { mutableStateOf(MusicTab.TRACKS) }
-    LaunchedEffect(activeTab == MusicTab.SETTINGS, automixCacheRefresh, automixUiState.libraryAnalyzing) {
-        if (activeTab == MusicTab.SETTINGS) {
-            val (cnt, bytes) = withContext(Dispatchers.IO) {
-                app.automixCoordinator.analyzer.cache.cachedTrackCount() to
-                    app.automixCoordinator.analyzer.cache.cacheSizeBytes()
-            }
-            automixCachedTracks = cnt
-            automixCacheBytes = bytes
-        }
-    }
-    LaunchedEffect(activeTab == MusicTab.SETTINGS, automixUiState.cacheVersion) {
-        if (activeTab == MusicTab.SETTINGS) {
-            kotlinx.coroutines.delay(900L)
-            val (cnt, bytes) = withContext(Dispatchers.IO) {
-                app.automixCoordinator.analyzer.cache.cachedTrackCount() to
-                    app.automixCoordinator.analyzer.cache.cacheSizeBytes()
-            }
-            automixCachedTracks = cnt
-            automixCacheBytes = bytes
-        }
-    }
     var previousBrowseTab by remember { mutableStateOf(MusicTab.TRACKS) }
     var settingsReturnTab by remember { mutableStateOf(MusicTab.TRACKS) }
     var menuExpanded by remember { mutableStateOf(false) }
@@ -548,10 +522,6 @@ private fun ClearMusicRoot(
             durationMs = durationMs,
             currentLyrics = currentLyrics,
             lyricsLoading = lyricsLoading,
-            automixUiState = automixUiState,
-            automixModelStates = automixModelStates,
-            automixCachedTracks = automixCachedTracks,
-            automixCacheBytes = automixCacheBytes,
             selectedAlbum = keyAlbum,
             selectedArtist = keyArtist,
             lyricsListState = lyricsListState,
@@ -588,10 +558,6 @@ private fun ClearMusicRoot(
             },
             onClearLyricsCache = {
                 scope.launch { app.lyricsRepository.clearCache() }
-            },
-            onClearAutomixCache = {
-                app.automixCoordinator.clearAnalysisCache()
-                automixCacheRefresh++
             },
             onBackAlbumDetail = { triggerAnimatedBack(BackTarget.CloseAlbumDetail) },
             onBackArtistDetail = { triggerAnimatedBack(BackTarget.CloseArtistDetail) },
@@ -796,10 +762,6 @@ private fun ClearMusicScreenContent(
     durationMs: Long,
     currentLyrics: LyricsDoc?,
     lyricsLoading: Boolean,
-    automixUiState: dev.clearmusic.core.automix.AutomixUiState,
-    automixModelStates: Map<dev.clearmusic.core.automix.ModelPackId, dev.clearmusic.core.automix.PackDownloadState>,
-    automixCachedTracks: Int,
-    automixCacheBytes: Long,
     selectedAlbum: Album?,
     selectedArtist: Artist?,
     lyricsListState: LazyListState,
@@ -817,7 +779,6 @@ private fun ClearMusicScreenContent(
     onOpenLyrics: () -> Unit,
     onRetryFetchOnlineLyrics: () -> Unit,
     onClearLyricsCache: () -> Unit,
-    onClearAutomixCache: () -> Unit,
     onBackAlbumDetail: () -> Unit,
     onBackArtistDetail: () -> Unit,
 ) {
@@ -954,7 +915,6 @@ private fun ClearMusicScreenContent(
             onSeekTo = { app.playbackController.seekTo(it) },
             onToggleShuffle = { app.playbackController.toggleShuffle() },
             onCycleRepeat = { app.playbackController.cycleRepeatMode() },
-            automixUiState = automixUiState,
             previewListState = nowPlayingPreviewListState,
             sharedSmoothPosMsState = sharedSmoothPosMsState,
         )
@@ -975,21 +935,9 @@ private fun ClearMusicScreenContent(
         MusicTab.SETTINGS -> SettingsScreen(
             settings = settings,
             folders = folders,
-            automixUiState = automixUiState,
-            automixModelStates = automixModelStates,
-            automixCachedTracks = automixCachedTracks,
-            automixCacheBytes = automixCacheBytes,
-            totalTrackCount = tracks.size,
             onUpdateSettings = { transform -> app.settingsStore.update(transform) },
             onRescanLibrary = onRescan,
             onClearLyricsCache = onClearLyricsCache,
-            onDownloadModelPack = { app.automixModelManager.downloadPack(it) },
-            onDownloadAllModels = { app.automixModelManager.downloadAllMissing() },
-            onCancelModelDownload = { app.automixModelManager.cancelDownload(it) },
-            onDeleteModelPack = { app.automixModelManager.deletePack(it) },
-            onAnalyzeLibrary = { app.automixCoordinator.startAnalyzeEntireLibrary(tracks) },
-            onCancelAnalyzeLibrary = { app.automixCoordinator.cancelAnalyzeEntireLibrary() },
-            onClearAutomixCache = onClearAutomixCache,
             onRerunOnboarding = {
                 app.settingsStore.update { it.copy(onboardingCompleted = false) }
             },
