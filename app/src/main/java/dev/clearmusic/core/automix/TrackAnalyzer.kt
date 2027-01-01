@@ -1,15 +1,14 @@
 package dev.clearmusic.core.automix
 
 import android.content.Context
+import android.os.Process
 import android.util.Log
 import dev.clearmusic.core.data.Track
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
@@ -33,8 +32,9 @@ class TrackAnalyzer(
     suspend fun getOrAnalyze(
         track: Track,
         useVocalGuard: Boolean,
-    ): TrackAnalysis? = withContext(Dispatchers.Default) {
-        if (track.durationMs < MIN_ANALYZE_DURATION_MS) return@withContext null
+    ): TrackAnalysis? {
+        Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+        if (track.durationMs < MIN_ANALYZE_DURATION_MS) return null
         val (sizeBytes, mtimeMs) = fileFingerprint(track)
         val analyzerId = if (beatTracker.isReady()) BeatTrackerOnnx.ANALYZER_ID else DSP_ONLY_ANALYZER_ID
         val wantVocal = useVocalGuard && vocalAnalyzer.isReady()
@@ -45,9 +45,9 @@ class TrackAnalyzer(
             lastModifiedMs = mtimeMs,
             expectedAnalyzerId = analyzerId,
             requireVocal = wantVocal,
-        )?.let { return@withContext it }
+        )?.let { return it }
 
-        analyzeLock.withLock {
+        return analyzeLock.withLock {
             currentCoroutineContext().ensureActive()
             cache.get(
                 trackId = track.id,

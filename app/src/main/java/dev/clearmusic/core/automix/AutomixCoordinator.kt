@@ -1,5 +1,6 @@
 package dev.clearmusic.core.automix
 
+import android.os.Process
 import android.util.Log
 import dev.clearmusic.core.data.MusicSettings
 import dev.clearmusic.core.data.RepeatMode
@@ -7,13 +8,15 @@ import dev.clearmusic.core.data.SettingsStore
 import dev.clearmusic.core.data.Track
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.util.concurrent.Executors
 
 /**
  * Coordinates background per-track Automix analysis for the active & upcoming queued track,
@@ -24,10 +27,20 @@ class AutomixCoordinator(
     val analyzer: TrackAnalyzer,
     private val settingsStore: SettingsStore,
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    // Dedicated low-priority background thread (Linux nice +10) so Automix analysis never starves
+    // Dispatchers.Default, Compose UI/RenderThread, or Media3 audio decoding.
+    private val analysisDispatcher = Executors.newSingleThreadExecutor { r ->
+        Thread({
+            Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+            r.run()
+        }, "ClearMusic-AutomixML").apply { isDaemon = true }
+    }.asCoroutineDispatcher()
+    private val scope = CoroutineScope(SupervisorJob() + analysisDispatcher)
 
     private var pairPlanJob: Job? = null
     private var libraryJob: Job? = null
+    private var idleReleaseJob: Job? = null
+    private var lastMixEmitMs: Long = 0L
 
     private val _currentPlan = MutableStateFlow<TransitionPlan?>(null)
     val currentPlan: StateFlow<TransitionPlan?> = _currentPlan.asStateFlow()
@@ -63,6 +76,7 @@ class AutomixCoordinator(
         updateUi { it.copy(isAnalyzing = true, activePlan = null) }
 
         pairPlanJob = scope.launch {
+            idleReleaseJob?.cancel()
             try {
                 val fromAnalysis = analyzer.getOrAnalyze(currentTrack, settings.automixVocalGuardEnabled)
                 val toAnalysis = analyzer.getOrAnalyze(nextTrack, settings.automixVocalGuardEnabled)
@@ -86,16 +100,30 @@ class AutomixCoordinator(
                     _currentPlan.value = null
                     updateUi { it.copy(isAnalyzing = false, activePlan = null) }
                 }
+            } finally {
+                scheduleIdleModelRelease()
             }
         }
     }
 
     fun updateMixingProgress(isMixing: Boolean, progress: Float, plan: TransitionPlan?) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val cur = _uiState.value
+        val stateChanged = cur.isMixing != isMixing || cur.activePlan != (plan ?: cur.activePlan)
+        // Throttle progress updates to ~4 Hz (never emit 94 Hz from the audio mixer loop!)
+        if (!stateChanged && isMixing && (now - lastMixEmitMs) < 250L) {
+            return
+        }
+        lastMixEmitMs = now
+        val clamped = if (isMixing) progress.coerceIn(0f, 1f) else 0f
+        if (!stateChanged && kotlin.math.abs(cur.mixProgress - clamped) < 0.02f) {
+            return
+        }
         updateUi {
             it.copy(
                 isMixing = isMixing,
-                mixProgress = if (isMixing) progress.coerceIn(0f, 1f) else 0f,
-                activePlan = plan ?: it.activePlan,
+                mixProgress = clamped,
+                activePlan = if (isMixing) (plan ?: it.activePlan) else null,
             )
         }
     }
@@ -103,6 +131,7 @@ class AutomixCoordinator(
     fun startAnalyzeEntireLibrary(tracks: List<Track>) {
         if (tracks.isEmpty() || libraryJob?.isActive == true) return
         val useVocal = settingsStore.settings.value.automixVocalGuardEnabled
+        idleReleaseJob?.cancel()
         updateUi {
             it.copy(
                 libraryAnalyzing = true,
@@ -115,11 +144,24 @@ class AutomixCoordinator(
                 for ((idx, track) in tracks.withIndex()) {
                     analyzer.getOrAnalyze(track, useVocal)
                     updateUi { it.copy(libraryProgressDone = idx + 1) }
+                    // Thermal breather between tracks so the SoC stays cool and UI remains 120fps
+                    delay(180L)
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } finally {
                 updateUi { it.copy(libraryAnalyzing = false) }
+                scheduleIdleModelRelease()
+            }
+        }
+    }
+
+    private fun scheduleIdleModelRelease() {
+        idleReleaseJob?.cancel()
+        idleReleaseJob = scope.launch {
+            delay(25_000L)
+            if (pairPlanJob?.isActive != true && libraryJob?.isActive != true) {
+                analyzer.releaseSessions()
             }
         }
     }

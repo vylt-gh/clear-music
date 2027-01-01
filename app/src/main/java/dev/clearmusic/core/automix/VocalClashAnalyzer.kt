@@ -112,8 +112,11 @@ class VocalClashAnalyzer(
         if (session != null) return
         val ortEnv = env ?: OrtEnvironment.getEnvironment().also { env = it }
         val opts = OrtSession.SessionOptions().apply {
-            setIntraOpNumThreads(4)
+            // Leave big cores free for UI/RenderThread/audio and prevent futex busy-spinning.
+            setIntraOpNumThreads(2)
             setInterOpNumThreads(1)
+            addConfigEntry("session.intra_op.allow_spinning", "0")
+            addConfigEntry("session.inter_op.allow_spinning", "0")
             setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
         }
         try {

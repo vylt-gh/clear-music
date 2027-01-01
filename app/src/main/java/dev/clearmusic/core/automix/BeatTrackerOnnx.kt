@@ -148,8 +148,12 @@ class BeatTrackerOnnx(
         if (melSession != null && frontendSession != null && coreSession != null) return
         val ortEnv = env ?: OrtEnvironment.getEnvironment().also { env = it }
         val opts = OrtSession.SessionOptions().apply {
-            setIntraOpNumThreads(4)
+            // Cap intra-op threads to 2 and disable busy-spinning so Compose UI/RenderThread and
+            // audio retain full headroom on 4-big + 4-little mobile SoCs (prevents 400% CPU / thermal lag).
+            setIntraOpNumThreads(2)
             setInterOpNumThreads(1)
+            addConfigEntry("session.intra_op.allow_spinning", "0")
+            addConfigEntry("session.inter_op.allow_spinning", "0")
             setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
         }
         try {

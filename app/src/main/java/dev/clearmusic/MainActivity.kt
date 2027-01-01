@@ -75,6 +75,7 @@ import dev.clearmusic.feature.queue.QueueScreen
 import dev.clearmusic.feature.search.SearchScreen
 import dev.clearmusic.feature.settings.SettingsScreen
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
@@ -320,14 +321,20 @@ private fun ClearMusicRoot(
     val automixUiState by app.automixCoordinator.uiState.collectAsStateWithLifecycle()
     val automixModelStates by app.automixModelManager.states.collectAsStateWithLifecycle()
     var automixCacheRefresh by remember { mutableIntStateOf(0) }
-    val automixCachedTracks = remember(automixCacheRefresh, automixUiState.libraryProgressDone, automixUiState.activePlan) {
-        app.automixCoordinator.analyzer.cache.cachedTrackCount()
-    }
-    val automixCacheBytes = remember(automixCacheRefresh, automixUiState.libraryProgressDone, automixUiState.activePlan) {
-        app.automixCoordinator.analyzer.cache.cacheSizeBytes()
-    }
+    var automixCachedTracks by remember { mutableIntStateOf(0) }
+    var automixCacheBytes by remember { mutableStateOf(0L) }
 
     var activeTab by remember { mutableStateOf(MusicTab.TRACKS) }
+    LaunchedEffect(activeTab == MusicTab.SETTINGS, automixCacheRefresh, automixUiState.libraryProgressDone, automixUiState.activePlan?.fromTrackId) {
+        if (activeTab == MusicTab.SETTINGS) {
+            val (cnt, bytes) = withContext(Dispatchers.IO) {
+                app.automixCoordinator.analyzer.cache.cachedTrackCount() to
+                    app.automixCoordinator.analyzer.cache.cacheSizeBytes()
+            }
+            automixCachedTracks = cnt
+            automixCacheBytes = bytes
+        }
+    }
     var previousBrowseTab by remember { mutableStateOf(MusicTab.TRACKS) }
     var settingsReturnTab by remember { mutableStateOf(MusicTab.TRACKS) }
     var menuExpanded by remember { mutableStateOf(false) }
